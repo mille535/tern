@@ -159,7 +159,8 @@ Iterate on single files; run the full set before opening or updating a PR.
 - Every feature is a pi durable extension under `src/extensions/<name>/`.
 - Durable names (entries, docs, tasks, signals) use the `tern.` prefix.
 - Side effects happen only inside durable tools or tasks, never during prompt rendering.
-- Tools default to `replay: "interrupt"`; use `replay: "safe"` only when a rerun is harmless.
+- Tools default to `replay: "unsafe"` (an interrupted call is not rerun); use `replay: "safe"`
+  only when a rerun is harmless.
 - Time comes from the Harness clock (`now`, `setTimer`) so tests can use a fake clock.
 - One process owns one SQLite file. Never open the database from a second process.
 - Chat platforms sit behind `ChatAdapter`; Discord code stays in `src/chat/discord/`.

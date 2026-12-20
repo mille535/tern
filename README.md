@@ -86,7 +86,9 @@ Every pull request runs lint, typecheck, the offline tests with the coverage gat
 durability and sandbox suites, and the security scans (CodeQL, dependency review,
 gitleaks), and builds the image for amd64 and arm64, failing on critical
 vulnerabilities with a fix available (Trivy). A nightly live test answers one tool-calling question through OpenRouter and
-through a local llama.cpp server. See `.github/workflows/` and the spec's CI pipeline section.
+through a local llama.cpp server. Releases come from release-please: merging its release PR
+pushes a signed image with provenance and an SBOM to `ghcr.io/mille535/tern`. See
+`.github/workflows/` and the spec's CI pipeline section.
 
 ## License
 

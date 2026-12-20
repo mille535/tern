@@ -3,19 +3,37 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import {
+	defineExtension,
+	defineTool,
+	LiveDoc,
+} from "@earendil-works/pi-durable";
 import { CONTEXT } from "../../src/core/durable.js";
+import { SpendDoc } from "../../src/core/spend.js";
 import { startTern } from "../../src/core/start.js";
 import { freePort } from "../unit/core/start-helpers.js";
 
 export const QUESTION =
 	"What is 2 + 3? Call the add tool, then reply with only the sum.";
 
+interface Usage {
+	readonly input: number;
+	readonly output: number;
+	readonly cost: number;
+}
+
 export interface Asked {
 	readonly status: string;
 	readonly text: string;
 	readonly calls: readonly unknown[];
-	readonly spent: { input: number; output: number; cost: number } | undefined;
+	/** Usage of the only model that answered, when exactly one did. */
+	readonly spent: Usage | undefined;
+	/** Usage per `provider/model`, as pi durable records it. */
+	readonly byModel: Record<string, Usage>;
+	/** Today's spend of the profile in `tern.spend`. */
+	readonly ledger: number;
+	/** Why the run failed, when it did. */
+	readonly failure: string | undefined;
 	readonly log: string;
 }
 
@@ -27,6 +45,8 @@ export async function ask(
 	provider: string,
 	model: string,
 	env: NodeJS.ProcessEnv,
+	/** Extra lines for the profile, such as fallbacks or a budget. */
+	profile = "",
 ): Promise<Asked> {
 	const calls: unknown[] = [];
 	const add = defineTool({
@@ -54,7 +74,7 @@ export async function ask(
 		);
 		writeFileSync(
 			join(dir, "profiles/assistant.yaml"),
-			"name: assistant\ndescription: test\npersona: test\nmodel:\n  primary: default\n",
+			`name: assistant\ndescription: test\npersona: test\nmodel:\n  primary: default\n${profile}`,
 		);
 		const tern = await startTern({
 			configPath: join(dir, "tern.yaml"),
@@ -63,7 +83,7 @@ export async function ask(
 			extensions: [defineExtension({ name: "ask-tools", tools: [add] })],
 		});
 		try {
-			const ref = tern.models.model("default");
+			const ref = tern.models.profileModel("assistant");
 			const harness = tern.durable.harness;
 			const root = await harness.root(CONTEXT, {
 				agent: { model: { provider: ref.provider, modelId: ref.id } },
@@ -80,15 +100,25 @@ export async function ask(
 							.flatMap((b) => (b.type === "text" ? [b.text] : []))
 							.join("")
 					: "";
-			const usage = (await harness.usage(CONTEXT)).models[
-				`${ref.provider}/${ref.id}`
-			];
-			const spent = usage && {
-				input: usage.input,
-				output: usage.output,
-				cost: usage.cost.total,
+			const usage = (await harness.usage(CONTEXT)).models;
+			const byModel = Object.fromEntries(
+				Object.entries(usage).map(([key, u]) => [
+					key,
+					{ input: u.input, output: u.output, cost: u.cost.total },
+				]),
+			);
+			const ledger = await harness.snapshot(SpendDoc, CONTEXT);
+			const live = await harness.snapshot(LiveDoc, root.id, CONTEXT);
+			return {
+				status,
+				text,
+				calls,
+				byModel,
+				spent: Object.values(byModel)[0],
+				ledger: ledger?.profiles.assistant ?? 0,
+				failure: live?.runFailure?.detail,
+				log: log.join(""),
 			};
-			return { status, text, calls, spent, log: log.join("") };
 		} finally {
 			await tern.stop();
 		}

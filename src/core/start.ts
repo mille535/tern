@@ -10,6 +10,7 @@ import { type HealthServer, startHealth } from "./health.js";
 import { type DataDirLock, DataDirLockedError, lockDataDir } from "./lock.js";
 import { createLogger, type Fields, type Logger } from "./log.js";
 import { type BuiltModels, buildModels } from "./models.js";
+import { openSpend } from "./spend.js";
 
 export interface StartOptions {
 	readonly configPath: string;
@@ -84,6 +85,14 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 			...(options.now ? { now: options.now } : {}),
 			...(options.setTimer ? { setTimer: options.setTimer } : {}),
 		});
+		built.attach(
+			await openSpend(
+				durable.harness,
+				config.main.instance.timezone,
+				options.now ?? Date.now,
+			),
+			(warning) => log.warn("model spend", { warning }),
+		);
 		state = "ready";
 		log.info("started", {
 			dataDir,

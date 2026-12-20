@@ -24,8 +24,10 @@ See [Environment variables and secrets](docs/spec.md#environment-variables-and-s
 
 Providers can be OpenRouter, Anthropic, OpenAI, Google, or any OpenAI-compatible API
 (local servers such as llama.cpp, Ollama and vLLM, or cloud APIs such as xAI), and a
-profile's fallbacks may mix them. Give each `openai-compatible` model a `cost` so daily
-budgets can count it; Tern warns about any model without one. See
+profile's fallbacks may mix them: Tern moves to the next model when one fails before
+answering. Daily budgets per profile and in total stop paid models and leave free local ones
+running. Give each `openai-compatible` model a `cost` so budgets can count it; Tern warns
+about any model without one. See
 [Providers](docs/spec.md#providers).
 
 Check a configuration without starting Tern:

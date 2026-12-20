@@ -76,6 +76,9 @@ describe.each(cases)("a fresh install with only $name", (c) => {
 		expect(asked.spent?.input).toBe(280);
 		expect(asked.spent?.output).toBe(25);
 		expect(asked.spent?.cost).toBeCloseTo(c.cost, 12);
+		// Recorded under the model that answered, and in today's spend.
+		expect(Object.keys(asked.byModel)).toEqual([c.model]);
+		expect(asked.ledger).toBeCloseTo(c.cost, 12);
 		expect(asked.log).not.toContain(KEY);
 		expect(asked.log).not.toContain("2 + 3");
 	});

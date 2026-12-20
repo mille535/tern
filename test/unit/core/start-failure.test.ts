@@ -8,10 +8,12 @@ let fail: (end: SessionEnd) => void = () => {};
 const close = vi.fn(async () => {});
 let openError: unknown;
 vi.mock("../../../src/core/durable.js", () => ({
+	CONTEXT: {},
 	openDurable: async () => {
 		if (openError !== undefined) throw openError;
 		return {
-			harness: {},
+			// Start reads the day's spend (core/spend.ts); an empty store has none.
+			harness: { snapshot: async () => undefined },
 			closed: new Promise<SessionEnd>((resolve) => {
 				fail = resolve;
 			}),

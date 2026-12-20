@@ -9,7 +9,7 @@ persona: |
 
 model:
   primary: default                 # resolves to defaults.model
-  fallbacks: []                    # e.g. [openrouter/<fixed model slug>]
+  fallbacks: []                    # tried in order, any providers; e.g. [local/<model id>]
   side: default-side              # resolves to defaults.sideModel
   thinking: medium                 # none | low | medium | high
 

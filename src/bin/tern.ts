@@ -3,7 +3,9 @@
 // stderr; log them as JSON instead, before anything that can emit one is loaded.
 import { createLogger } from "../core/log.js";
 
-const warnings = createLogger("warn", (line) => process.stdout.write(line));
+// `tern chat` uses stdout for the conversation, so its logs go to stderr.
+const logs = process.argv[2] === "chat" ? process.stderr : process.stdout;
+const warnings = createLogger("warn", (line) => logs.write(line));
 process.removeAllListeners("warning");
 process.on("warning", (warning) =>
 	warnings.warn("node warning", {

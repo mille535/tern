@@ -1,0 +1,23 @@
+{
+	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
+	"extends": ["config:recommended"],
+	"schedule": ["before 6am on monday"],
+	"timezone": "UTC",
+	"rangeStrategy": "pin",
+	"automerge": false,
+	"packageRules": [
+		{
+			"description": "All non-pi updates in one weekly group",
+			"matchPackageNames": ["*", "!@earendil-works/**"],
+			"groupName": "weekly dependencies"
+		},
+		{
+			"description": "pi is experimental: upgrade together, exact versions, reviewed by hand",
+			"matchPackageNames": ["@earendil-works/**"],
+			"groupName": "pi packages",
+			"rangeStrategy": "pin",
+			"automerge": false,
+			"labels": ["pi-upgrade"]
+		}
+	]
+}

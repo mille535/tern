@@ -393,7 +393,9 @@ tern/
 │   ├── extensions/    # cron, delegate, memory, skills, tasks, web, mcp, approvals
 │   └── sandbox/       # local Landlock launcher, runner (pi-env), ssh host
 ├── skills/            # bundled skills (deep-research, report-writer, ...)
-├── profiles/          # example profiles (assistant, researcher, ops)
+├── config/
+│   ├── tern.example.yaml  # annotated main config (tern.yaml itself is gitignored)
+│   └── profiles/      # example profiles (assistant, researcher, ops)
 ├── Containerfile      # targets: tern (default), tern-runner (optional)
 ├── deploy/
 │   ├── compose.yaml   # Podman Compose or Docker Compose
@@ -401,9 +403,12 @@ tern/
 ├── test/
 │   ├── unit/          # mirrors src/, pure logic
 │   ├── extension/     # extensions in a real Harness with the faux model
+│   ├── scheduler/     # cron fires and catch-up on a fake clock
+│   ├── contract/      # env conformance and the shared chat adapter suite
 │   ├── durability/    # kill-and-reopen scenarios
 │   ├── sandbox/       # Landlock and runner isolation checks
-│   └── e2e/           # scripted Discord conversations
+│   ├── e2e/           # scripted Discord conversations
+│   └── live/          # real providers; nightly and before release only
 └── .github/           # workflows, CODEOWNERS, PR template, Renovate config
 ```
 

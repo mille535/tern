@@ -21,6 +21,12 @@ ARG LANDRUN_VERSION=v0.2.0
 ARG LANDRUN_SHA256_AMD64=2738aa171a83246d98a24ef8afa756512b1f013b6ca7dcc95313276f8d41a8d6
 ARG LANDRUN_SHA256_ARM64=0f6a0b4c885b50edb37dc0f8479f22cb0c2a3f6eb8d0b44e7db22faa35006cfb
 
+# Tern needs no package manager at run time: drop the base image's npm, corepack
+# and yarn, and the dependencies they bundle.
+RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+      /usr/local/bin/yarn /usr/local/bin/yarnpkg
+
 # The tool runtime, and openssh-client for runners.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash ca-certificates curl git jq openssh-client python3 ripgrep \

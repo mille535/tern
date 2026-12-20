@@ -22,6 +22,16 @@ example `TERN_LOGGING__LEVEL=debug`). Secrets come from a variable such as
 `TERN_DISCORD_TOKEN`, its `_FILE` form, or a `*File` key, never from the files themselves.
 See [Environment variables and secrets](docs/spec.md#environment-variables-and-secrets).
 
+Check a configuration without starting Tern:
+
+```bash
+npm run build
+node dist/bin/tern.js config check --config config/tern.yaml
+```
+
+It prints each profile's resolved models, sandbox and tool policy, and where each secret
+comes from (never its value), or every problem found, with exit code 1.
+
 ## License
 
 MIT

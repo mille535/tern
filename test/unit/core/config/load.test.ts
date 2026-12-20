@@ -292,6 +292,13 @@ describe("errors", () => {
 			"tern.yaml /providers: configure at least one provider",
 		],
 		[
+			"a misplaced * in a tool name",
+			{
+				"profiles/assistant.yaml": `${MINIMAL_PROFILE}tools:\n  "task*x": allow\n`,
+			},
+			"profiles/assistant.yaml /tools/task*x: * may only end a tool family",
+		],
+		[
 			"invalid YAML",
 			{ "tern.yaml": "version: 1\nversion: 2\n" },
 			"tern.yaml:2:1: invalid YAML (DUPLICATE_KEY)",

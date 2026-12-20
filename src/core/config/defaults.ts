@@ -10,6 +10,7 @@ export const MAIN_DEFAULTS = {
 		dataDir: "/data",
 		workspacesDir: "/workspaces",
 		profilesDir: "profiles",
+		healthPort: 8090,
 	},
 	sandbox: {
 		mode: "local",

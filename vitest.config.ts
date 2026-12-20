@@ -23,7 +23,13 @@ export default defineConfig({
 							hookTimeout: 600_000,
 							testTimeout: 120_000,
 						}
-					: {}),
+					: name === "durability"
+						? {
+								globalSetup: ["test/durability/global-setup.ts"],
+								hookTimeout: 120_000,
+								testTimeout: 30_000,
+							}
+						: {}),
 			},
 		})),
 		coverage: {

@@ -32,6 +32,19 @@ node dist/bin/tern.js config check --config config/tern.yaml
 It prints each profile's resolved models, sandbox and tool policy, and where each secret
 comes from (never its value), or every problem found, with exit code 1.
 
+## Running
+
+```bash
+npm run build
+node dist/bin/tern.js start --config config/tern.yaml
+```
+
+Tern keeps its state in `<instance.dataDir>/tern.db` and takes a lock on the data
+directory, so a second instance on the same directory exits with an error. Logs are
+JSON lines on stdout. `http://127.0.0.1:<instance.healthPort>/healthz` (default port
+8090) answers while the process is alive, and `/readyz` once it can serve. SIGTERM or
+SIGINT shuts down without losing committed work; the next start resumes it.
+
 ## License
 
 MIT

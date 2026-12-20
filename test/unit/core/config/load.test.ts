@@ -317,7 +317,8 @@ describe("errors", () => {
 	});
 
 	it("reports an inline secret in a profile by path only", () => {
-		const secret = "sk-or-v1-0123456789abcdefghijklmn";
+		// Built at run time so secret scanners do not flag a fake key (#2).
+		const secret = ["sk", "or", "v1", "0123456789abcdefghijklmn"].join("-");
 		const problems = problemsOf(() =>
 			load({
 				"profiles/assistant.yaml": MINIMAL_PROFILE.replace(

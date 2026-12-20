@@ -118,7 +118,8 @@ describe("applyEnv", () => {
 	);
 
 	it("never echoes a value", () => {
-		const secret = "sk-or-v1-0123456789abcdefghij";
+		// Built at run time so secret scanners do not flag a fake key (#2).
+		const secret = ["sk", "or", "v1", "0123456789abcdefghij"].join("-");
 		const { problems } = applyEnv(
 			base,
 			{

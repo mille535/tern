@@ -45,6 +45,12 @@ JSON lines on stdout. `http://127.0.0.1:<instance.healthPort>/healthz` (default 
 8090) answers while the process is alive, and `/readyz` once it can serve. SIGTERM or
 SIGINT shuts down without losing committed work; the next start resumes it.
 
+## CI
+
+Every pull request runs lint, typecheck, the offline tests with the coverage gate, the
+durability and sandbox suites, and the security scans (CodeQL, dependency review,
+gitleaks). See `.github/workflows/` and the spec's CI pipeline section.
+
 ## License
 
 MIT

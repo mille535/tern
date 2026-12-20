@@ -1,4 +1,4 @@
-// Builds the sandbox test image, compiles the probe for it, and writes a seccomp
+// Builds the shipping image (Containerfile target tern), compiles the probe for it, and writes a seccomp
 // profile that hides Landlock, for the no-Landlock check (question 5).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,7 +23,17 @@ const here = import.meta.dirname;
 export default function setup(project: TestProject): () => void {
 	execFileSync(
 		"podman",
-		["build", "-q", "-t", IMAGE, "-f", join(here, "Containerfile"), here],
+		[
+			"build",
+			"-q",
+			"--target",
+			"tern",
+			"-t",
+			IMAGE,
+			"-f",
+			join(here, "../../Containerfile"),
+			join(here, "../.."),
+		],
 		{ stdio: ["ignore", "ignore", "inherit"] },
 	);
 

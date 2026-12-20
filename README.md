@@ -67,11 +67,25 @@ finishes when `tern chat` starts again. Approval requests appear as a yes/no que
 Like `tern start` it takes the data directory lock, so it cannot run beside a running
 `tern start` on the same data directory; use a separate config for that.
 
+### Running in a container
+
+```bash
+podman build --target tern -t tern .
+```
+
+The image runs as UID 10001 with a read-only root: state goes to the `/data` volume, tool
+files to `/workspaces`, and config is read from `/config/tern.yaml`. It needs a tmpfs on
+`/tmp`. `deploy/compose.yaml` runs it with `podman compose` or `docker compose`, and
+`deploy/quadlet/` runs it as a rootless systemd service under Podman. Each file says how
+to set it up. Both pass the model key as a file under `/run/secrets`, named by the
+provider's `apiKeyFile`, and both check `/healthz`.
+
 ## CI
 
 Every pull request runs lint, typecheck, the offline tests with the coverage gate, the
 durability and sandbox suites, and the security scans (CodeQL, dependency review,
-gitleaks). A nightly live test answers one tool-calling question through OpenRouter and
+gitleaks), and builds the image for amd64 and arm64, failing on critical
+vulnerabilities with a fix available (Trivy). A nightly live test answers one tool-calling question through OpenRouter and
 through a local llama.cpp server. See `.github/workflows/` and the spec's CI pipeline section.
 
 ## License

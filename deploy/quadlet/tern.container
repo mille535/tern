@@ -1,0 +1,33 @@
+# Tern as a rootless Podman systemd service (spec: Running it).
+# Copy this file and the .volume files to ~/.config/containers/systemd/, put the
+# config in ~/.config/tern/, then:
+#   podman secret create model_api_key <file holding the key>
+#   systemctl --user daemon-reload && systemctl --user start tern
+# In config/tern.yaml, point the provider at apiKeyFile: /run/secrets/model_api_key.
+[Unit]
+Description=Tern personal AI agent
+
+[Container]
+Image=ghcr.io/mille535/tern:0.1
+ContainerName=tern
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+PidsLimit=512
+PodmanArgs=--memory=2g
+Tmpfs=/tmp:size=512m,nosuid
+Volume=tern-data.volume:/data:Z
+Volume=tern-workspaces.volume:/workspaces:Z
+Volume=%h/.config/tern:/config:ro,Z
+Secret=model_api_key
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8090/healthz
+HealthInterval=30s
+HealthTimeout=5s
+HealthStartPeriod=20s
+HealthRetries=3
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

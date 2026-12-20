@@ -22,7 +22,10 @@ export const CHAIN_PROVIDER = "tern";
 
 export interface ChainMember {
 	readonly model: Model<Api>;
-	/** Counted against budgets; false only for a free (zero-cost) openai-compatible model. */
+	/**
+	 * Stopped by budgets. False for a model priced at zero: an openai-compatible
+	 * one, or a catalog model the config marks free.
+	 */
 	readonly paid: boolean;
 }
 
@@ -38,6 +41,8 @@ export interface ChainOptions {
 	readonly dailyUsdGlobal: number;
 	/** The spend ledger, once the store is open; until then every request is refused. */
 	readonly ledger: () => SpendLedger | undefined;
+	/** Logs an operator warning, such as a free model that charged. */
+	readonly warn: (message: string) => void;
 }
 
 /** The chain's model: the smallest limits of its members, so compaction suits any of them. */
@@ -98,6 +103,10 @@ function budgetStop(
 
 export function chainProvider(options: ChainOptions): Provider {
 	const byProfile = new Map(options.chains.map((c) => [c.profile, c]));
+	// Free models that reported a cost: paid from then on, until restart.
+	const charged = new Set<string>();
+	const paid = (m: ChainMember) =>
+		m.paid || charged.has(`${m.model.provider}/${m.model.id}`);
 
 	const streamSimple = (
 		model: Model<Api>,
@@ -123,9 +132,21 @@ export function chainProvider(options: ChainOptions): Provider {
 			const { apiKey: _unused, ...memberOptions } = streamOptions ?? {};
 			let last: AssistantMessage | undefined;
 			let stopped: string | undefined;
+			// Stored before pi durable commits the response (core/spend.ts).
+			const charge = async (member: ChainMember, message: AssistantMessage) => {
+				const usd = message.usage.cost.total;
+				await ledger.add(chain.profile, usd);
+				const key = `${member.model.provider}/${member.model.id}`;
+				if (usd > 0 && !paid(member)) {
+					charged.add(key);
+					options.warn(
+						`${key} is marked free but reported a cost of $${usd.toFixed(6)}; budgets now treat it as paid until Tern restarts. Remove its zero cost from the config if it is not free.`,
+					);
+				}
+			};
 			for (const member of chain.members) {
 				if (streamOptions?.signal?.aborted) break;
-				if (member.paid) {
+				if (paid(member)) {
 					stopped = budgetStop(chain, ledger, options.dailyUsdGlobal);
 					if (stopped !== undefined) continue;
 				}
@@ -158,15 +179,8 @@ export function chainProvider(options: ChainOptions): Provider {
 						streaming = true;
 						for (const h of held) out.push(h);
 					}
-					if (event.type === "done" || event.type === "error") {
-						// Stored before pi durable commits the response (core/spend.ts).
-						await ledger.add(
-							chain.profile,
-							event.type === "done"
-								? event.message.usage.cost.total
-								: event.error.usage.cost.total,
-						);
-					}
+					if (event.type === "done") await charge(member, event.message);
+					if (event.type === "error") await charge(member, event.error);
 					out.push(event);
 				}
 				if (streaming) {
@@ -174,7 +188,7 @@ export function chainProvider(options: ChainOptions): Provider {
 					return;
 				}
 				if (result !== undefined) {
-					await ledger.add(chain.profile, result.usage.cost.total);
+					await charge(member, result);
 					last = result;
 				}
 			}

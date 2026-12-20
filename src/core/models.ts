@@ -65,8 +65,11 @@ export interface BuiltModels {
 	 * within its budget. Conversations use these, so all spend is counted.
 	 */
 	profileModel(profile: string): Model<Api>;
-	/** Gives the chains the spend ledger once the store is open; until then they refuse. */
-	attachLedger(ledger: SpendLedger): void;
+	/**
+	 * Gives the chains the spend ledger once the store is open (until then they
+	 * refuse) and a sink for their warnings.
+	 */
+	attach(ledger: SpendLedger, warn: (message: string) => void): void;
 }
 
 /**
@@ -286,11 +289,14 @@ export function buildModels(
 
 	const member = (ref: string): ChainMember => {
 		const model = lookup(ref) as Model<Api>;
-		const type = config.main.providers[model.provider]?.type;
+		const entry = config.main.providers[model.provider];
+		const listed = entry?.models?.find((m) => m.id === model.id);
+		// A catalog's zero price is not trusted (OpenRouter's routers bill the model
+		// they pick), so a catalog model is free only when the config says so.
 		const free =
-			type === "openai-compatible" &&
-			model.cost.input === 0 &&
-			model.cost.output === 0;
+			entry?.type === "openai-compatible"
+				? model.cost.input === 0 && model.cost.output === 0
+				: listed?.cost?.input === 0 && listed.cost.output === 0;
 		return { model, paid: !free };
 	};
 	const chains: Chain[] = [...config.profiles].map(([profile, p]) => ({
@@ -299,11 +305,13 @@ export function buildModels(
 		dailyUsd: p.budget.dailyUsd,
 	}));
 	let ledger: SpendLedger | undefined;
+	let warn: (message: string) => void = () => {};
 	const chain = chainProvider({
 		models,
 		chains,
 		dailyUsdGlobal: config.main.budgets.dailyUsdGlobal,
 		ledger: () => ledger,
+		warn: (message) => warn(message),
 	});
 	models.setProvider(chain);
 	for (const m of chain.getModels()) {
@@ -325,8 +333,9 @@ export function buildModels(
 			if (found === undefined) throw new ConfigError([`no profile ${profile}`]);
 			return found;
 		},
-		attachLedger: (attached) => {
+		attach: (attached, log) => {
 			ledger = attached;
+			warn = log;
 		},
 	};
 }

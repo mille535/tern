@@ -239,6 +239,18 @@ describe("profile chains", () => {
 		expect(() => built.profileModel("nobody")).toThrow(ConfigError);
 	});
 
+	it("lets a catalog model be marked free, and nothing else priced", () => {
+		const listed = (cost: string) =>
+			MAIN.replace(
+				"  gpt:\n    type: openai\n",
+				`  gpt:\n    type: openai\n    models:\n      - id: gpt-4o-mini\n        contextWindow: 128000\n        cost: ${cost}\n`,
+			);
+		expect(() => load(listed("{ input: 0, output: 0 }"))).not.toThrow();
+		expect(() => load(listed("{ input: 1, output: 0 }"))).toThrow(
+			"tern.yaml /providers/gpt/models/0/cost: openai prices its own models; only cost: { input: 0, output: 0 } (marking a free model) is allowed",
+		);
+	});
+
 	it("refuses a provider named tern", () => {
 		const main = MAIN.replace(
 			"  or:\n",

@@ -46,6 +46,12 @@ providers:
   openrouter:
     type: openrouter
     apiKeyFile: /run/secrets/openrouter_key      # or TERN_OPENROUTER_API_KEY(_FILE)
+    # A listed model narrows the catalog; cost: { input: 0, output: 0 } marks a
+    # free one, which keeps running once daily budgets are spent.
+    # models:
+    #   - id: <model slug>:free
+    #     contextWindow: 131072
+    #     cost: { input: 0, output: 0 }
   # Reference local provider. openai-compatible reaches any server or cloud API
   # that speaks the OpenAI chat completions API; neither reference is preferred.
   # local:

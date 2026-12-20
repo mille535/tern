@@ -85,12 +85,13 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 			...(options.now ? { now: options.now } : {}),
 			...(options.setTimer ? { setTimer: options.setTimer } : {}),
 		});
-		built.attachLedger(
+		built.attach(
 			await openSpend(
 				durable.harness,
 				config.main.instance.timezone,
 				options.now ?? Date.now,
 			),
+			(warning) => log.warn("model spend", { warning }),
 		);
 		state = "ready";
 		log.info("started", {

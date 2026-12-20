@@ -1,6 +1,8 @@
 import {
 	type AssistantMessage,
+	createAssistantMessageEventStream,
 	createModels,
+	createProvider,
 	fauxAssistantMessage,
 	fauxProvider,
 	fauxText,
@@ -21,6 +23,8 @@ function setup(
 		spent?: number;
 		ledger?: boolean;
 		paidOnly?: boolean;
+		/** What the free local model reports each answer cost. */
+		localCharges?: number;
 	} = {},
 ) {
 	const models = createModels();
@@ -40,7 +44,31 @@ function setup(
 			{ id: "small", contextWindow: 32_768, maxTokens: 2000, cost: FREE },
 		],
 	});
-	for (const p of [cloud, backup, local]) models.setProvider(p.provider);
+	for (const p of [cloud, backup]) models.setProvider(p.provider);
+	// The faux provider always reports a zero cost; this one adds a reported one.
+	const charges = options.localCharges ?? 0;
+	models.setProvider(
+		createProvider({
+			id: "local",
+			auth: local.provider.auth,
+			models: local.provider.getModels(),
+			api: {
+				stream: (m, c, o) => local.provider.streamSimple(m, c, o),
+				streamSimple: (m, c, o) => {
+					const out = createAssistantMessageEventStream();
+					void (async () => {
+						const events = local.provider.streamSimple(m, c, o);
+						for await (const e of events) {
+							if (e.type === "done") e.message.usage.cost.total = charges;
+							out.push(e);
+						}
+						out.end(await events.result());
+					})();
+					return out;
+				},
+			},
+		}),
+	);
 	const spent = { profile: options.spent ?? 0, total: options.spent ?? 0 };
 	const added: number[] = [];
 	const ledger: SpendLedger = {
@@ -60,11 +88,13 @@ function setup(
 		],
 		dailyUsd: options.dailyUsd ?? 5,
 	};
+	const warnings: string[] = [];
 	const provider = chainProvider({
 		models,
 		chains: [chain],
 		dailyUsdGlobal: options.global ?? 10,
 		ledger: () => (options.ledger === false ? undefined : ledger),
+		warn: (message) => warnings.push(message),
 	});
 	models.setProvider(provider);
 	const model = provider.getModels()[0];
@@ -81,7 +111,7 @@ function setup(
 		for await (const e of events) types.push(e.type);
 		return { message: await events.result(), types };
 	};
-	return { cloud, backup, local, model, ask, added, spent };
+	return { cloud, backup, local, model, ask, added, spent, warnings };
 }
 
 const fail = (text: string, content = "") =>
@@ -197,6 +227,28 @@ describe("chainProvider", () => {
 		);
 		expect(isRetryableAssistantError(message)).toBe(false);
 		expect(cloud.state.callCount).toBe(0);
+	});
+
+	it("treats a free model that reports a cost as paid from then on, with a warning", async () => {
+		const { local, ask, added, warnings, spent } = setup({
+			dailyUsd: 1,
+			spent: 1,
+			localCharges: 0.002,
+		});
+		local.setResponses([
+			fauxAssistantMessage("first"),
+			fauxAssistantMessage("second"),
+		]);
+		expect((await ask()).message.provider).toBe("local");
+		expect(added).toEqual([0.002]);
+		expect(spent.profile).toBeCloseTo(1.002, 12);
+		expect(warnings).toEqual([
+			"local/small is marked free but reported a cost of $0.002000; budgets now treat it as paid until Tern restarts. Remove its zero cost from the config if it is not free.",
+		]);
+		// Over budget and now paid: nothing is left to run.
+		const { message } = await ask();
+		expect(message.errorMessage).toMatch(/^Daily budget reached/);
+		expect(local.state.callCount).toBe(1);
 	});
 
 	it("refuses every request until the ledger is attached", async () => {

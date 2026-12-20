@@ -101,15 +101,15 @@ The wrapper in `src/sandbox/local/` is the only code that starts it.
 
 ## Known gaps and follow-ups
 
-1. **Kernels older than ABI 10.**
-   - Strict landrun refuses `--connect-udp`, so with `allowUdpPorts: [53]` tools are
-     disabled on those kernels.
-   - With an empty list, UDP is not restricted at all (landrun only warns).
-   - The same applies to TCP below ABI 4.
-   - We need a rule for this (fail closed, or accept unrestricted UDP with a warning). It
-     also matters for the CI sandbox job (#2), whose runner kernel may be older.
-2. **`/proc` is readable.** Tools can read other processes' `cmdline` and `status`, but not
-   `environ` or `mem`. The agent must never put a secret in a process's argv.
+1. **Kernels older than ABI 10: fail closed (decided by Kirk).**
+   - Below ABI 10, landrun cannot restrict UDP: it refuses `--connect-udp`, and with no UDP
+     ports listed it leaves UDP open with a warning. Below ABI 4 the same holds for TCP.
+   - `openLocalSandbox` therefore refuses any ABI older than v10
+     (`MIN_LANDLOCK_ABI`), so tools stay disabled there (SBX-4).
+   - The CI sandbox job (#2) needs a runner whose kernel has ABI 10 (Linux 7.2+).
+2. **`/proc` is readable (accepted by Kirk).** Tools can read other processes' `cmdline`
+   and `status`, but not `environ` or `mem`. The agent must never put a secret in a
+   process's argv.
 3. **`/tmp` is not writable.** Tools write temporary files in the workspace. `TMPDIR` is not
    in the allowlist; Python's `tempfile` falls back to the working directory. Revisit if a
    tool needs a writable `TMPDIR`.

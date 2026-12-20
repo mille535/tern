@@ -17,6 +17,12 @@ export interface LandlockStatus {
 	readonly detail: string;
 }
 
+/**
+ * Oldest Landlock ABI the sandbox accepts: v10 is the first that restricts UDP as
+ * well as files and TCP. On an older kernel tools stay disabled (fail closed).
+ */
+export const MIN_LANDLOCK_ABI = 10;
+
 /** Thrown when tools must stay disabled because Landlock cannot be enforced (SBX-4). */
 export class SandboxUnavailableError extends Error {
 	override readonly name = "SandboxUnavailableError";
@@ -99,6 +105,11 @@ export async function openLocalSandbox(
 	if (!status.available || status.abi === undefined) {
 		throw new SandboxUnavailableError(
 			`Landlock is unavailable, so shell and file tools are disabled: ${status.detail}`,
+		);
+	}
+	if (status.abi < MIN_LANDLOCK_ABI) {
+		throw new SandboxUnavailableError(
+			`Landlock ABI v${status.abi} cannot restrict UDP (needs v${MIN_LANDLOCK_ABI}, kernel 7.2+), so shell and file tools are disabled`,
 		);
 	}
 	const env = toolEnv(policy);

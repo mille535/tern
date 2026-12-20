@@ -51,7 +51,8 @@ describe("parseYaml", () => {
 	});
 
 	it("never quotes the failing line", () => {
-		const secret = "sk-or-v1-0123456789abcdefghijkl";
+		// Built at run time so secret scanners do not flag a fake key (#2).
+		const secret = ["sk", "or", "v1", "0123456789abcdefghijkl"].join("-");
 		const { problems } = parseYaml(
 			`key: ${secret}\nkey: ${secret}\n  bad: [\n`,
 			"f.yaml",

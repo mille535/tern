@@ -1,7 +1,11 @@
-// The `tern` command line: `tern start` runs the agent; `tern config check`
-// validates the configuration and prints what it resolves to, with secret
-// sources but never secret values.
+// The `tern` command line: `tern start` runs the agent; `tern chat` runs it with
+// a chat in the terminal; `tern config check` validates the configuration and
+// prints what it resolves to, with secret sources but never secret values.
+
+import type { Readable } from "node:stream";
 import { parseArgs } from "node:util";
+import { cliAdapter } from "./chat/cli/index.js";
+import { HELP, startChat } from "./chat/service.js";
 import {
 	ConfigError,
 	type LoadedConfig,
@@ -14,6 +18,7 @@ import { buildModels } from "./core/models.js";
 import { startTern } from "./core/start.js";
 
 export interface Io {
+	readonly stdin: Readable;
 	readonly stdout: (text: string) => void;
 	readonly stderr: (text: string) => void;
 	readonly env: NodeJS.ProcessEnv;
@@ -24,7 +29,7 @@ export interface Io {
 }
 
 const USAGE =
-	"Usage: tern start [--config <path>]\n       tern config check [--config <path>]\n";
+	"Usage: tern start [--config <path>]\n       tern chat [--config <path>] [--profile <name>]\n       tern config check [--config <path>]\n";
 
 function describeSource(source: SecretSource): string {
 	return source.kind === "env"
@@ -91,7 +96,7 @@ export async function runCli(argv: readonly string[], io: Io): Promise<number> {
 		return 2;
 	}
 	const command = parsed.positionals.join(" ");
-	if (command !== "start" && command !== "config check") {
+	if (command !== "start" && command !== "chat" && command !== "config check") {
 		io.stderr(USAGE);
 		return 2;
 	}
@@ -103,13 +108,15 @@ export async function runCli(argv: readonly string[], io: Io): Promise<number> {
 			io.stdout(formatCheck(config, configPath, warnings));
 			return 0;
 		}
+		if (command === "chat")
+			return await chat(configPath, parsed.values.profile, io);
 		return await start(configPath, io);
 	} catch (error) {
 		if (error instanceof ConfigError) {
 			io.stderr(`${error.message}\n`);
 			return 1;
 		}
-		if (command === "start") return 1; // startTern logged it
+		if (command !== "config check") return 1; // startTern logged it
 		throw error;
 	}
 }
@@ -128,11 +135,67 @@ async function start(configPath: string, io: Io): Promise<number> {
 	return tern.done;
 }
 
+/**
+ * Runs Tern with the CLI chat on route `cli:<profile>`; logs go to stderr. Like
+ * `tern start` it takes the data dir lock, so it cannot run beside one (#7).
+ */
+async function chat(
+	configPath: string,
+	profileName: string | undefined,
+	io: Io,
+): Promise<number> {
+	const config = loadConfig(configPath, io.env);
+	const profile = profileName ?? config.main.defaults.profile;
+	if (!config.profiles.has(profile)) {
+		throw new ConfigError([
+			`no profile ${profile}; profiles: ${[...config.profiles.keys()].join(", ")}`,
+		]);
+	}
+	const tern = await startTern({
+		configPath,
+		env: io.env,
+		write: io.stderr,
+	});
+	const route = `cli:${profile}`;
+	const adapter = cliAdapter({ route, input: io.stdin, write: io.stdout });
+	const session = startChat({
+		harness: tern.durable.harness,
+		adapter,
+		profiles: config.profiles,
+		model: (name) => {
+			const m = tern.models.profileModel(name);
+			return { provider: m.provider, modelId: m.id };
+		},
+		log: tern.log,
+	});
+	let signals = 0;
+	io.onSignal(() => {
+		signals += 1;
+		if (signals === 1) void session.close().then(() => tern.stop());
+		else {
+			tern.log.warn("second signal; exiting without a clean shutdown");
+			io.exit(130);
+		}
+	});
+	try {
+		await session.open(route, profile);
+		io.stdout(`Tern chat, profile ${profile}. ${HELP} End with Ctrl-D.\n`);
+		await Promise.race([adapter.ended, tern.done]);
+	} finally {
+		await session.close();
+		await tern.stop();
+	}
+	return tern.done;
+}
+
 function parse(argv: readonly string[]) {
 	return parseArgs({
 		args: [...argv],
 		allowPositionals: true,
 		strict: true,
-		options: { config: { type: "string", default: "config/tern.yaml" } },
+		options: {
+			config: { type: "string", default: "config/tern.yaml" },
+			profile: { type: "string" },
+		},
 	});
 }

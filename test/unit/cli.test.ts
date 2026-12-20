@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { lockDataDir } from "../../src/core/lock.js";
@@ -18,6 +19,7 @@ async function run(argv: string[], env: NodeJS.ProcessEnv) {
 	let stdout = "";
 	let stderr = "";
 	const code = await runCli(argv, {
+		stdin: Readable.from([]),
 		stdout: (t) => {
 			stdout += t;
 		},
@@ -165,7 +167,7 @@ defaults:`,
 		const { code, stderr } = await run(argv, {});
 		expect(code).toBe(2);
 		expect(stderr).toBe(
-			"Usage: tern start [--config <path>]\n       tern config check [--config <path>]\n",
+			"Usage: tern start [--config <path>]\n       tern chat [--config <path>] [--profile <name>]\n       tern config check [--config <path>]\n",
 		);
 	});
 });
@@ -177,6 +179,7 @@ describe("tern start", () => {
 		const handlers: (() => void)[] = [];
 		const exits: number[] = [];
 		const code = runCli(argv, {
+			stdin: Readable.from([]),
 			stdout: (t) => {
 				stdout += t;
 			},

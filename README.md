@@ -53,6 +53,20 @@ JSON lines on stdout. `http://127.0.0.1:<instance.healthPort>/healthz` (default 
 8090) answers while the process is alive, and `/readyz` once it can serve. SIGTERM or
 SIGINT shuts down without losing committed work; the next start resumes it.
 
+### Chatting locally
+
+```bash
+node dist/bin/tern.js chat --config config/tern.yaml --profile assistant
+```
+
+`tern chat` runs Tern with a chat in the terminal; logs go to stderr. Answers appear as
+they are written. A message sent while Tern is still answering is answered next, `/steer
+<text>` changes the current answer, `/stop` stops it and `/new` starts a fresh
+conversation. The conversation survives restarts, and an answer cut off by a crash
+finishes when `tern chat` starts again.
+Like `tern start` it takes the data directory lock, so it cannot run beside a running
+`tern start` on the same data directory; use a separate config for that.
+
 ## CI
 
 Every pull request runs lint, typecheck, the offline tests with the coverage gate, the

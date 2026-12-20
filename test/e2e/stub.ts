@@ -20,13 +20,22 @@ export interface Stub {
 	close(): Promise<void>;
 }
 
-/** Serves the fixture files in `dir`, in order, one per request; a number is an HTTP error status. */
+/**
+ * Serves the fixture files in `dir`, in order, one per request; a number is an
+ * HTTP error status, and a name starting `hang:` sends that file and then never
+ * finishes, like a provider cut off mid-answer.
+ */
 export async function startStub(
 	dir: string,
 	files: readonly (string | number)[],
 ): Promise<Stub> {
 	const queue = files.map((file) =>
-		typeof file === "number" ? file : readFileSync(join(dir, file), "utf8"),
+		typeof file === "number"
+			? file
+			: {
+					body: readFileSync(join(dir, file.replace(/^hang:/, "")), "utf8"),
+					hang: file.startsWith("hang:"),
+				},
 	);
 	const requests: StubRequest[] = [];
 	const server = createServer((req, res) => {
@@ -48,13 +57,18 @@ export async function startStub(
 				return;
 			}
 			res.writeHead(200, { "content-type": "text/event-stream" });
-			res.end(next);
+			if (next.hang) res.write(next.body);
+			else res.end(next.body);
 		});
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	return {
 		url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
 		requests,
-		close: () => new Promise((resolve) => server.close(() => resolve())),
+		close: () =>
+			new Promise((resolve) => {
+				server.closeAllConnections();
+				server.close(() => resolve());
+			}),
 	};
 }

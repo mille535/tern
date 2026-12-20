@@ -7,6 +7,7 @@ import {
 	configDir,
 	MINIMAL_MAIN,
 	MINIMAL_PROFILE,
+	SECRET_ENV,
 } from "./core/config/helpers.js";
 import { ternConfig } from "./core/start-helpers.js";
 
@@ -66,19 +67,65 @@ describe("tern config check", () => {
 		const dir = configDir({
 			"tern.yaml": `${MINIMAL_MAIN.replace("type: openrouter", "type: openrouter\n    apiKeyFile: key")}`,
 			key: SECRET,
-			"profiles/assistant.yaml": `${MINIMAL_PROFILE}  fallbacks: [openrouter/fixed/model]\n`,
+			"profiles/assistant.yaml": `${MINIMAL_PROFILE}  fallbacks: [openrouter/openai/gpt-4o-mini]\n`,
 		});
 		const { code, stdout } = await run(
 			["config", "check", "--config", join(dir, "tern.yaml")],
 			{},
 		);
 		expect(code).toBe(0);
-		expect(stdout).toContain("  fallbacks: openrouter/fixed/model\n");
+		expect(stdout).toContain("  fallbacks: openrouter/openai/gpt-4o-mini\n");
 		expect(stdout).toContain("  tools:\n    any other tool: deny\n");
 		expect(stdout).toContain(
 			`  providers.openrouter.apiKey: file ${join(dir, "key")} (from providers.openrouter.apiKeyFile)\n`,
 		);
 		expect(stdout).not.toContain(SECRET);
+	});
+
+	it("warns about an openai-compatible model without a cost", async () => {
+		const dir = configDir({
+			"tern.yaml": MINIMAL_MAIN.replace(
+				"defaults:",
+				`  grok:
+    type: openai-compatible
+    baseUrl: https://api.example.invalid/v1
+    models:
+      - id: priced
+        contextWindow: 131072
+        cost: { input: 3, output: 15 }
+      - id: unpriced
+        contextWindow: 131072
+defaults:`,
+			),
+			"profiles/assistant.yaml": MINIMAL_PROFILE,
+		});
+		const { code, stdout } = await run(
+			["config", "check", "--config", join(dir, "tern.yaml")],
+			SECRET_ENV,
+		);
+		expect(code).toBe(0);
+		expect(stdout).toContain(
+			"Warnings\n  - providers.grok model unpriced has no cost, so it counts as free and daily budgets will not limit it;",
+		);
+		expect(stdout).not.toContain("model priced has no cost");
+	});
+
+	it("exits 1 on a model its provider's catalog lacks", async () => {
+		const dir = configDir({
+			"tern.yaml": MINIMAL_MAIN.replace(
+				"openrouter/openrouter/auto\n  sideModel",
+				"openrouter/no/such-model\n  sideModel",
+			),
+			"profiles/assistant.yaml": MINIMAL_PROFILE,
+		});
+		const { code, stderr } = await run(
+			["config", "check", "--config", join(dir, "tern.yaml")],
+			SECRET_ENV,
+		);
+		expect(code).toBe(1);
+		expect(stderr).toContain(
+			'"openrouter/no/such-model": openrouter has no model no/such-model',
+		);
 	});
 
 	it("exits 1 with every problem on an invalid config, never echoing secrets", async () => {

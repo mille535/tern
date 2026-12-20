@@ -1,0 +1,57 @@
+// A local stand-in for an OpenAI-style chat completions endpoint: it records each
+// request and replays the next fixture stream. Offline, so tests need no keys.
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+
+export interface StubRequest {
+	readonly path: string;
+	readonly authorization: string | undefined;
+	readonly body: {
+		model: string;
+		messages: { role: string; content: unknown }[];
+	};
+}
+
+export interface Stub {
+	readonly url: string;
+	readonly requests: StubRequest[];
+	close(): Promise<void>;
+}
+
+/** Serves the fixture files in `dir`, in order, one per request. */
+export async function startStub(
+	dir: string,
+	files: readonly string[],
+): Promise<Stub> {
+	const queue = files.map((file) => readFileSync(join(dir, file), "utf8"));
+	const requests: StubRequest[] = [];
+	const server = createServer((req, res) => {
+		let raw = "";
+		req.on("data", (chunk) => {
+			raw += chunk;
+		});
+		req.on("end", () => {
+			requests.push({
+				path: req.url ?? "",
+				authorization: req.headers.authorization,
+				body: JSON.parse(raw),
+			});
+			const next = queue.shift();
+			if (next === undefined) {
+				res.writeHead(500, { "content-type": "application/json" });
+				res.end('{"error":{"message":"stub has no more fixtures"}}');
+				return;
+			}
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.end(next);
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	return {
+		url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+		requests,
+		close: () => new Promise((resolve) => server.close(() => resolve())),
+	};
+}

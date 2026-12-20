@@ -1,8 +1,9 @@
 // The one place that opens pi durable (spec: How durable state is laid out). Later
 // extensions get the Harness; nothing else imports pi-durable's open or storage APIs.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
+import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import {
+	type CompactionSettings,
 	createRegistry,
 	type Extension,
 	Harness,
@@ -18,6 +19,10 @@ export interface DurableOptions {
 	/** The SQLite file, `<dataDir>/tern.db`. The caller holds the data dir lock. */
 	readonly file: string;
 	readonly extensions: readonly Extension[];
+	/** The configured providers (core/models.ts); none when omitted. */
+	readonly models?: Models;
+	/** Compaction settings, such as the per-model overrides from core/models.ts. */
+	readonly compaction?: CompactionSettings;
 	readonly onReport: (report: Report) => void;
 	readonly now?: HarnessOptions["now"];
 	readonly setTimer?: HarnessOptions["setTimer"];
@@ -38,8 +43,11 @@ export async function openDurable(options: DurableOptions): Promise<Durable> {
 	const harness = await Harness.open(
 		await openNodeSqliteStorage(options.file),
 		{
-			models: createModels(),
+			models: options.models ?? createModels(),
 			registry,
+			...(options.compaction
+				? { settings: { compaction: options.compaction } }
+				: {}),
 			onReport: options.onReport,
 			...(options.now ? { now: options.now } : {}),
 			...(options.setTimer ? { setTimer: options.setTimer } : {}),

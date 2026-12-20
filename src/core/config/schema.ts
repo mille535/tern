@@ -77,6 +77,8 @@ export const MainConfigSchema = obj({
 						contextWindow: positive,
 						maxOutputTokens: opt(positive),
 						supportsImages: opt(bool()),
+						// USD per million tokens, openai-compatible only; 0 for a free or local model.
+						cost: opt(obj({ input: nonNegative, output: nonNegative })),
 					}),
 				),
 			),

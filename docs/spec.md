@@ -137,7 +137,7 @@ Each feature ships as a pi durable extension and has numbered requirements so is
 - **MODEL-4** Must record token use and cost per profile, conversation and job, and enforce daily budgets.
 - **MODEL-5** Should route side work (memory extraction, summaries) to a cheaper model set per profile.
 - **MODEL-6** Must not offer Claude consumer-plan login (Free, Pro, Max): Anthropic’s terms limit that OAuth to Claude Code and Claude.ai. Anthropic models are reached only with a Claude Platform API key; pi-ai’s Anthropic OAuth flow stays disabled.
-- **MODEL-7** Must treat OpenRouter as the reference cloud provider and a local OpenAI-compatible server as the reference local provider: a fresh install with only an OpenRouter key works end to end, budgets use OpenRouter’s reported cost, and a nightly live test proves both paths.
+- **MODEL-7** Must treat OpenRouter as the reference cloud provider and a local OpenAI-compatible server as the reference local provider: a fresh install with only an OpenRouter key works end to end, budgets use OpenRouter’s reported cost, and a nightly live test proves both paths. Reference means tested end to end, not preferred: no code path favours either, any configured provider may be the default or a fallback, and any OpenAI-compatible API (for example xAI, vLLM, Ollama, llama.cpp) is configured as `openai-compatible`.
 
 ### Tools and web search
 
@@ -455,7 +455,7 @@ Tests grow with the code: a PR that changes behaviour adds or updates tests in t
 | Image build | Every PR (no push) | Multi-arch `linux/amd64` and `linux/arm64` with Buildx |
 | Release | Merge of a release-please PR | Tag, GitHub release, npm publish (optional), push images to GHCR, SBOM (Syft), cosign keyless signature, SLSA provenance attestation |
 
-The stages above run in `.github/workflows/ci.yml` (jobs `lint`, `typecheck`, `test`, `durability`, `sandbox`) and `security.yml` (`CodeQL`, `dependency-review`, `gitleaks`, `scorecard`) on GitHub-hosted Ubuntu runners. Their kernels have Landlock ABI 8, so the sandbox job covers the below-ABI-10 path; changes to the sandbox also paste a `test:sandbox` run from an ABI 10+ host. Scorecard runs on pushes to `main` and weekly, since it does not support pull requests.
+The stages above run in `.github/workflows/ci.yml` (jobs `lint`, `typecheck`, `test`, `durability`, `sandbox`) and `security.yml` (`CodeQL`, `dependency-review`, `gitleaks`, `scorecard`) on GitHub-hosted Ubuntu runners. Their kernels have Landlock ABI 8, so the sandbox job covers the below-ABI-10 path; changes to the sandbox also paste a `test:sandbox` run from an ABI 10+ host. Scorecard runs on pushes to `main` and weekly, since it does not support pull requests. `live.yml` runs the live model suite nightly and by hand, never on pull requests: job `openrouter` uses the `OPENROUTER_API_KEY` repository secret, and job `local` starts a pinned llama.cpp server image with a pinned 1.5B-parameter model (checked by SHA-256), which is the smallest that calls tools reliably.
 
 Workflow hygiene: actions pinned to commit SHAs, `permissions:` set per job to the minimum, no secrets exposed to PRs from forks, Renovate grouping weekly updates with pi packages pinned exactly and reviewed by hand because pi durable is experimental.
 
@@ -527,7 +527,7 @@ Profiles shipped in the repository use the model references `default` and `defau
 | --- | --- | --- |
 | `instance` | Name, default time zone, data, workspace and profile directories, health port | `/healthz` and `/readyz` listen on 127.0.0.1 only |
 | `discord` | Token file, owner IDs, allowed user IDs, DM and channel-to-profile bindings, session rules | IDs are numeric strings; owners are the only approvers |
-| `providers` | Named providers: type, base URL, key file, model list with context window | Model references are `<provider>/<model id>` |
+| `providers` | Named providers: type, base URL, key file, model list with context window, output limit and (for `openai-compatible`) cost | Model references are `<provider>/<model id>`; see Providers below |
 | `defaults` | Default profile, model and side model |  |
 | `sandbox` | Mode (`local`, `runner`, `unconfined`), launcher, resource limits, allowed TCP and UDP ports, runner list | `unconfined` logs a warning on every start |
 | `web` | Search backend and its settings; fetch limits, private-range blocking, host allowlist |  |
@@ -535,6 +535,14 @@ Profiles shipped in the repository use the model references `default` and `defau
 | `budgets` | Global daily cap for paid providers | Per-profile caps live in profiles |
 | `mcp` | MCP servers and their transport | stdio servers run in the sandbox |
 | `logging` | Level, message-content logging (off by default), OpenTelemetry |  |
+
+#### Providers
+
+- **Types.** `openrouter`, `anthropic`, `openai` and `google` use pi-ai's model catalogs; a `models` list narrows the catalog and overrides each model's context window and output limit, and `baseUrl` overrides the endpoint. `openai-compatible` needs `baseUrl` and a `models` list, and reaches any server that speaks the OpenAI chat completions API.
+- **References.** Every model reference (defaults, each profile's primary, side and fallbacks) must name a model in its provider's catalog or list; one that does not is a start-up error, reported where it first appears. A fallback chain may mix providers.
+- **Keys.** Keys come only from Tern's secret sources (Environment variables and secrets) and are read on every request, so a rotated key file takes effect without a restart. pi-ai's own key variables (`OPENAI_API_KEY`, `ANTHROPIC_OAUTH_TOKEN` and so on), its credential store and every provider's OAuth login are never used, and a key that is a Claude OAuth token (`sk-ant-oat…`) is refused on every request, since pi-ai would send it as Claude Code (MODEL-6). A keyless `openai-compatible` server (`apiKeyFile: null`) is sent the fixed placeholder key `no-key`, because pi-ai sends no request without one.
+- **Cost.** Catalog providers price their models (OpenRouter reports the cost of each request). An `openai-compatible` model takes an optional `cost: { input, output }` in USD per million tokens. One without it counts as free, so daily budgets cannot limit it: `tern config check` and every start warn about it, and `cost: { input: 0, output: 0 }` marks a free or local model and silences the warning. A cost on a catalog provider's model is a configuration error.
+- **Compaction.** Tern derives compaction thresholds from each referenced model's context window (MODEL-3): reserve an eighth of the window and keep a quarter, up to pi durable's defaults (16,384 reserved, 20,000 recent, 32,768 background tokens), which apply unchanged from a 131,072-token window up.
 
 ### Profile file
 

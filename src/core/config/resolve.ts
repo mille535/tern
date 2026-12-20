@@ -63,6 +63,14 @@ export function checkReferences(
 			if (provider.models === undefined || provider.models.length === 0) {
 				problems.push(`${where}: openai-compatible needs a models list`);
 			}
+		} else {
+			provider.models?.forEach((model, i) => {
+				if (model.cost !== undefined) {
+					problems.push(
+						`${where}/models/${i}/cost: only openai-compatible models take a cost; ${provider.type} reports its own`,
+					);
+				}
+			});
 		}
 	}
 	for (const key of ["model", "sideModel"] as const) {

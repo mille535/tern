@@ -34,6 +34,12 @@ describe("detectLandlock", () => {
 });
 
 describe("openLocalSandbox", () => {
+	it("fails closed on a Landlock ABI older than v10", async () => {
+		await expect(
+			openLocalSandbox(join(fixtures, "old-abi.sh"), policy),
+		).rejects.toThrow(/ABI v9 cannot restrict UDP/);
+	});
+
 	it("fails closed without Landlock", async () => {
 		await expect(
 			openLocalSandbox(join(fixtures, "no-landlock.sh"), policy),

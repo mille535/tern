@@ -440,6 +440,7 @@ Tests grow with the code: a PR that changes behaviour adds or updates tests in t
 
 - **Coverage.** Measured with `@vitest/coverage-v8`. The gate starts at 70% of lines for `src/` and rises each milestone; policy, redaction, the SSRF guard and memory scanning stay at 90% or more.
 - **Regressions.** Every bug fix lands with a test that fails before the fix.
+- **Durability scenarios.** One file in `test/durability/scenarios/` is one scenario: its `setup` (extensions, faux answers), the checkpoint it is killed at, the work the child starts, and what `verify` asserts after reopening the same SQLite file on a fake clock. The child is killed with SIGKILL when it reaches the checkpoint; markers written outside the database count side effects such as tool runs. Adding a scenario needs no harness change.
 - **Fixtures.** Recorded model turns replay through the faux provider, so tests are deterministic and free.
 - **Mutation testing (should).** Stryker on the security modules before v1.0, to prove the tests catch broken checks.
 

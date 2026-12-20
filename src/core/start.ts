@@ -9,6 +9,7 @@ import { type Durable, type DurableOptions, openDurable } from "./durable.js";
 import { type HealthServer, startHealth } from "./health.js";
 import { type DataDirLock, DataDirLockedError, lockDataDir } from "./lock.js";
 import { createLogger, type Fields, type Logger } from "./log.js";
+import { type BuiltModels, buildModels } from "./models.js";
 
 export interface StartOptions {
 	readonly configPath: string;
@@ -22,6 +23,8 @@ export interface StartOptions {
 
 export interface Tern {
 	readonly durable: Durable;
+	/** The configured providers and model references. */
+	readonly models: BuiltModels;
 	readonly healthPort: number;
 	readonly log: Logger;
 	/** Stops serving, stores pending commits, releases the lock. */
@@ -53,13 +56,15 @@ function errorFields(error: unknown): Fields {
 	return { error: error instanceof Error ? error.name : typeof error };
 }
 
-/** Throws ConfigError, DataDirLockedError or a start-up failure; logs the last two. */
+/** Throws ConfigError (config or models), DataDirLockedError or a start-up failure; logs the last two. */
 export async function startTern(options: StartOptions): Promise<Tern> {
 	const config = loadConfig(options.configPath, options.env);
+	const built = buildModels(config, options.env);
 	const { healthPort } = config.main.instance;
 	// Relative paths resolve against the main file's directory (spec: Configuration).
 	const dataDir = resolve(config.configDir, config.main.instance.dataDir);
 	const log = createLogger(config.main.logging.level, options.write);
+	for (const warning of built.warnings) log.warn("model config", { warning });
 	let lock: DataDirLock | undefined;
 	let health: HealthServer | undefined;
 	let state: "starting" | "ready" | "stopping" | "failed" = "starting";
@@ -73,6 +78,8 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 		const durable = await openDurable({
 			file: join(dataDir, "tern.db"),
 			extensions: options.extensions ?? [],
+			models: built.models,
+			compaction: built.compaction,
 			onReport: (report) => log.warn("durable report", reportFields(report)),
 			...(options.now ? { now: options.now } : {}),
 			...(options.setTimer ? { setTimer: options.setTimer } : {}),
@@ -83,7 +90,7 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 			healthPort: health.port,
 			coldStartMs: Math.round(performance.now()),
 		});
-		return running(durable, health, lock, log, (next) => {
+		return running(durable, built, health, lock, log, (next) => {
 			const previous = state;
 			if (next === "stopping" && previous === "failed") return false;
 			if (next === "failed" && previous === "stopping") return false;
@@ -100,6 +107,7 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 
 function running(
 	durable: Durable,
+	models: BuiltModels,
 	health: HealthServer,
 	lock: DataDirLock,
 	log: Logger,
@@ -136,5 +144,5 @@ function running(
 		})();
 		return stopping;
 	};
-	return { durable, healthPort: health.port, log, stop, done };
+	return { durable, models, healthPort: health.port, log, stop, done };
 }

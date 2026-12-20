@@ -7,7 +7,7 @@ Labels: M0, feature
 - Build the pi-ai `Models` collection from `providers` config:
   - `openrouter` (reference cloud provider): models resolve from pi-ai's OpenRouter catalog;
     cost comes from the cost OpenRouter reports (`usage.cost.total`).
-  - `openai-compatible` (reference local provider): llama.cpp, Strata, Ollama, vLLM, LM Studio;
+  - `openai-compatible` (reference local provider): llama.cpp, Ollama, vLLM, LM Studio;
     models, context window and output limits from config.
   - `anthropic`: API key file only.
 - Model references `<provider>/<model id>`, split on the first slash (`openrouter/openrouter/auto`).

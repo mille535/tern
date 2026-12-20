@@ -22,6 +22,12 @@ example `TERN_LOGGING__LEVEL=debug`). Secrets come from a variable such as
 `TERN_DISCORD_TOKEN`, its `_FILE` form, or a `*File` key, never from the files themselves.
 See [Environment variables and secrets](docs/spec.md#environment-variables-and-secrets).
 
+Providers can be OpenRouter, Anthropic, OpenAI, Google, or any OpenAI-compatible API
+(local servers such as llama.cpp, Ollama and vLLM, or cloud APIs such as xAI), and a
+profile's fallbacks may mix them. Give each `openai-compatible` model a `cost` so daily
+budgets can count it; Tern warns about any model without one. See
+[Providers](docs/spec.md#providers).
+
 Check a configuration without starting Tern:
 
 ```bash
@@ -49,7 +55,8 @@ SIGINT shuts down without losing committed work; the next start resumes it.
 
 Every pull request runs lint, typecheck, the offline tests with the coverage gate, the
 durability and sandbox suites, and the security scans (CodeQL, dependency review,
-gitleaks). See `.github/workflows/` and the spec's CI pipeline section.
+gitleaks). A nightly live test answers one tool-calling question through OpenRouter and
+through a local llama.cpp server. See `.github/workflows/` and the spec's CI pipeline section.
 
 ## License
 

@@ -10,6 +10,7 @@ import {
 	type SecretSource,
 } from "./core/config/index.js";
 import { compilePolicy } from "./core/config/policy.js";
+import { buildModels } from "./core/models.js";
 import { startTern } from "./core/start.js";
 
 export interface Io {
@@ -32,7 +33,11 @@ function describeSource(source: SecretSource): string {
 }
 
 /** The resolved configuration as text: models, sandbox, policy, secret sources. */
-export function formatCheck(config: LoadedConfig, configPath: string): string {
+export function formatCheck(
+	config: LoadedConfig,
+	configPath: string,
+	warnings: readonly string[] = [],
+): string {
 	const lines = [`Configuration OK: ${configPath}`];
 	const model = (ref: string) => {
 		const { value } = resolveModelRef(ref, config.main);
@@ -64,6 +69,10 @@ export function formatCheck(config: LoadedConfig, configPath: string): string {
 		}
 		lines.push("    any other tool: deny");
 	}
+	if (warnings.length > 0) {
+		lines.push("", "Warnings");
+		for (const warning of warnings) lines.push(`  - ${warning}`);
+	}
 	lines.push("", "Secrets");
 	if (config.secrets.size === 0) lines.push("  none");
 	for (const [id, source] of config.secrets) {
@@ -89,7 +98,9 @@ export async function runCli(argv: readonly string[], io: Io): Promise<number> {
 	const configPath = parsed.values.config;
 	try {
 		if (command === "config check") {
-			io.stdout(formatCheck(loadConfig(configPath, io.env), configPath));
+			const config = loadConfig(configPath, io.env);
+			const { warnings } = buildModels(config, io.env);
+			io.stdout(formatCheck(config, configPath, warnings));
 			return 0;
 		}
 		return await start(configPath, io);

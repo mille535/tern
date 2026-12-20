@@ -46,9 +46,10 @@ providers:
   openrouter:
     type: openrouter
     apiKeyFile: /run/secrets/openrouter_key      # or TERN_OPENROUTER_API_KEY(_FILE)
-  # Reference local provider: any OpenAI-compatible server.
+  # Reference local provider. openai-compatible reaches any server or cloud API
+  # that speaks the OpenAI chat completions API; neither reference is preferred.
   # local:
-  #   type: openai-compatible                    # llama.cpp, Strata, Ollama, vLLM, LM Studio
+  #   type: openai-compatible                    # llama.cpp, Ollama, vLLM, LM Studio, xAI
   #   baseUrl: http://host.containers.internal:8080/v1
   #   apiKeyFile: null                           # or TERN_LOCAL_API_KEY(_FILE)
   #   models:
@@ -56,6 +57,9 @@ providers:
   #       contextWindow: 131072
   #       maxOutputTokens: 16384
   #       supportsImages: false
+  #       # USD per million tokens. Without it the model counts as free, budgets
+  #       # cannot limit it, and every start warns; use 0 for a local model.
+  #       cost: { input: 0, output: 0 }
   # Claude consumer plans (Free/Pro/Max) cannot be used: Anthropic models need
   # a Claude Platform API key (MODEL-6).
   # anthropic:

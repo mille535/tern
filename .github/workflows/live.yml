@@ -1,0 +1,75 @@
+# Live provider tests (MODEL-7, spec: CI pipeline): one short tool-calling
+# conversation through OpenRouter and through a local llama.cpp server. Nightly
+# and by hand only, never on pull requests, so PR code never sees the secret.
+name: live
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: live
+  cancel-in-progress: false
+
+jobs:
+  openrouter:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run test:live -- --reporter=default
+        env:
+          # Set a credit limit on this key in OpenRouter; the test also caps one run at $0.01.
+          TERN_OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+
+  local:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # llama.cpp server b13537 and Qwen2.5 1.5B Instruct Q4_K_M (Apache-2.0), both pinned.
+      IMAGE: ghcr.io/ggml-org/llama.cpp@sha256:8a0422393f99ba656f9fed0d1d41fe682b15137f700dea1b8d3be8bb65b113e9
+      MODEL_URL: https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf
+      MODEL_SHA256: 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Start llama.cpp server
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          curl -sSfL -o "$RUNNER_TEMP/models/model.gguf" "$MODEL_URL"
+          echo "$MODEL_SHA256  $RUNNER_TEMP/models/model.gguf" | sha256sum -c -
+          podman run -d --name llama -p 127.0.0.1:8080:8080 \
+            -v "$RUNNER_TEMP/models:/models:ro" "$IMAGE" \
+            -m /models/model.gguf --jinja -c 8192 --host 0.0.0.0 --port 8080
+          for _ in $(seq 90); do
+            curl -sf http://127.0.0.1:8080/health && exit 0
+            sleep 2
+          done
+          podman logs llama
+          exit 1
+      - run: npm run test:live -- --reporter=default
+        env:
+          TERN_LIVE_LOCAL_URL: http://127.0.0.1:8080/v1
+          TERN_LIVE_LOCAL_MODEL: qwen2.5-1.5b-instruct
+      - if: failure()
+        run: podman logs llama

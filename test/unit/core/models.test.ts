@@ -64,7 +64,7 @@ describe("buildModels", () => {
 			.getProviders()
 			.map((p) => p.id)
 			.sort();
-		expect(ids).toEqual(["claude", "gem", "gpt", "local", "or"]);
+		expect(ids).toEqual(["claude", "gem", "gpt", "local", "or", "tern"]);
 		for (const provider of models.getProviders()) {
 			expect(provider.auth.oauth).toBeUndefined();
 			for (const model of provider.getModels())
@@ -217,6 +217,38 @@ describe("buildModels", () => {
 		);
 		expect(buildModels(load(main).config, ENV).model("default").baseUrl).toBe(
 			"http://127.0.0.1:9/api/v1",
+		);
+	});
+});
+
+describe("profile chains", () => {
+	const PROFILE = `${MINIMAL_PROFILE}  fallbacks: [local/small, gpt/gpt-4o-mini]\n`;
+
+	it("gives each profile a tern/<profile> model with its smallest window", () => {
+		const built = buildModels(load(MAIN, PROFILE).config, ENV);
+		expect(built.profileModel("assistant")).toMatchObject({
+			provider: "tern",
+			id: "assistant",
+			contextWindow: 32768,
+		});
+		expect(built.compaction.modelOverrides?.["tern/assistant"]).toEqual({
+			reserveTokens: 4096,
+			keepRecentTokens: 8192,
+			backgroundTokens: 8192,
+		});
+		expect(() => built.profileModel("nobody")).toThrow(ConfigError);
+	});
+
+	it("refuses a provider named tern", () => {
+		const main = MAIN.replace(
+			"  or:\n",
+			"  tern:\n    type: openrouter\n  or:\n",
+		);
+		const env = { ...ENV, TERN_TERN_API_KEY: "sentinel-tern" };
+		expect(() =>
+			buildModels(load(main, MINIMAL_PROFILE, env).config, env),
+		).toThrow(
+			"tern.yaml /providers/tern: the name is reserved for profile model chains",
 		);
 	});
 });

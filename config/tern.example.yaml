@@ -115,7 +115,7 @@ approvals:
   unattended: deny                               # cron and background runs: approve means deny
 
 budgets:
-  dailyUsdGlobal: 10                             # paid providers only; local models are free
+  dailyUsdGlobal: 10                             # paid models only; free local models still run
 
 mcp:
   servers: []

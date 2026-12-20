@@ -20,12 +20,14 @@ export interface Stub {
 	close(): Promise<void>;
 }
 
-/** Serves the fixture files in `dir`, in order, one per request. */
+/** Serves the fixture files in `dir`, in order, one per request; a number is an HTTP error status. */
 export async function startStub(
 	dir: string,
-	files: readonly string[],
+	files: readonly (string | number)[],
 ): Promise<Stub> {
-	const queue = files.map((file) => readFileSync(join(dir, file), "utf8"));
+	const queue = files.map((file) =>
+		typeof file === "number" ? file : readFileSync(join(dir, file), "utf8"),
+	);
 	const requests: StubRequest[] = [];
 	const server = createServer((req, res) => {
 		let raw = "";
@@ -39,9 +41,10 @@ export async function startStub(
 				body: JSON.parse(raw),
 			});
 			const next = queue.shift();
-			if (next === undefined) {
-				res.writeHead(500, { "content-type": "application/json" });
-				res.end('{"error":{"message":"stub has no more fixtures"}}');
+			if (next === undefined || typeof next === "number") {
+				const status = next ?? 500;
+				res.writeHead(status, { "content-type": "application/json" });
+				res.end(`{"error":{"message":"stub error ${status}"}}`);
 				return;
 			}
 			res.writeHead(200, { "content-type": "text/event-stream" });

@@ -18,12 +18,19 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import type { CompactionSettings } from "@earendil-works/pi-durable";
 import {
+	CHAIN_PROVIDER,
+	type Chain,
+	type ChainMember,
+	chainProvider,
+} from "./chain.js";
+import {
 	ConfigError,
 	type LoadedConfig,
 	readSecret,
 	resolveModelRef,
 } from "./config/index.js";
 import type { MainConfig } from "./config/schema.js";
+import type { SpendLedger } from "./spend.js";
 
 type ProviderConfig = MainConfig["providers"][string];
 type ModelConfig = NonNullable<ProviderConfig["models"]>[number];
@@ -53,6 +60,13 @@ export interface BuiltModels {
 	readonly warnings: readonly string[];
 	/** The pi-ai model for `default`, `default-side` or `<provider>/<model id>`. */
 	model(ref: string): Model<Api>;
+	/**
+	 * A profile's chain model (core/chain.ts): its primary, then its fallbacks,
+	 * within its budget. Conversations use these, so all spend is counted.
+	 */
+	profileModel(profile: string): Model<Api>;
+	/** Gives the chains the spend ledger once the store is open; until then they refuse. */
+	attachLedger(ledger: SpendLedger): void;
 }
 
 /**
@@ -263,7 +277,39 @@ export function buildModels(
 		const override = compactionFor(found.contextWindow);
 		if (override) modelOverrides[`${found.provider}/${found.id}`] = override;
 	}
+	if (CHAIN_PROVIDER in config.main.providers) {
+		problems.push(
+			`tern.yaml /providers/${CHAIN_PROVIDER}: the name is reserved for profile model chains`,
+		);
+	}
 	if (problems.length > 0) throw new ConfigError([...new Set(problems)]);
+
+	const member = (ref: string): ChainMember => {
+		const model = lookup(ref) as Model<Api>;
+		const type = config.main.providers[model.provider]?.type;
+		const free =
+			type === "openai-compatible" &&
+			model.cost.input === 0 &&
+			model.cost.output === 0;
+		return { model, paid: !free };
+	};
+	const chains: Chain[] = [...config.profiles].map(([profile, p]) => ({
+		profile,
+		members: [p.model.primary, ...p.model.fallbacks].map(member),
+		dailyUsd: p.budget.dailyUsd,
+	}));
+	let ledger: SpendLedger | undefined;
+	const chain = chainProvider({
+		models,
+		chains,
+		dailyUsdGlobal: config.main.budgets.dailyUsdGlobal,
+		ledger: () => ledger,
+	});
+	models.setProvider(chain);
+	for (const m of chain.getModels()) {
+		const override = compactionFor(m.contextWindow);
+		if (override) modelOverrides[`${CHAIN_PROVIDER}/${m.id}`] = override;
+	}
 
 	return {
 		models,
@@ -273,6 +319,14 @@ export function buildModels(
 			const found = lookup(ref);
 			if (typeof found === "string") throw new ConfigError([found]);
 			return found;
+		},
+		profileModel: (profile) => {
+			const found = models.getModel(CHAIN_PROVIDER, profile);
+			if (found === undefined) throw new ConfigError([`no profile ${profile}`]);
+			return found;
+		},
+		attachLedger: (attached) => {
+			ledger = attached;
 		},
 	};
 }

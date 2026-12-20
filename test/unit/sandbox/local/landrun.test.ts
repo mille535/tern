@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
 	ENV_ALLOWLIST,
 	type LocalPolicy,
-	landrunArgs,
+	landrunArgs as landrunArgsOn,
 	toolEnv,
 } from "../../../../src/sandbox/local/landrun.js";
+
+/** On the agent VM's ABI (11), where every rule is enforced. */
+const landrunArgs = (p: LocalPolicy, argv: readonly string[]) =>
+	landrunArgsOn(p, argv, 11);
 
 const policy: LocalPolicy = {
 	workspace: "/workspaces/assistant",
@@ -48,6 +52,16 @@ describe("landrunArgs", () => {
 			"-c",
 			"true",
 		]);
+	});
+
+	it.each([
+		[6, false],
+		[9, false],
+		[10, true],
+	])("on ABI %i passes UDP rules: %s", (abi, udp) => {
+		const args = landrunArgsOn(policy, ["x"], abi);
+		expect(args.includes("--connect-udp")).toBe(udp);
+		expect(args).toContain("--connect-tcp");
 	});
 
 	it("omits network grants when no ports are allowed", () => {

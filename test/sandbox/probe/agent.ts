@@ -141,6 +141,7 @@ async function runChecks(): Promise<unknown> {
 	udpDenied.close();
 	return {
 		abi: sandbox.abi,
+		unenforced: sandbox.unenforced,
 		// Controls: the agent itself can read what the tool cannot.
 		agentReads: {
 			data: readFileSync("/data/tern.db", "utf8"),

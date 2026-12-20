@@ -245,7 +245,7 @@ The agent holds the secrets and the state; confined tool processes in the same c
 
 | Tier | Where tools run | What it protects | What it does not | Containers |
 | --- | --- | --- | --- | --- |
-| Local (default) | Child processes in the agent container, under a Landlock launcher, with a scrubbed environment and resource limits | The host (rootless container); the agent’s secrets, data and config (no read access, no ptrace of the agent) | The network: tools share the agent’s network, limited to allowed TCP ports on kernel 6.7+ | 1 |
+| Local (default) | Child processes in the agent container, under a Landlock launcher, with a scrubbed environment and resource limits | The host (rootless container); the agent’s secrets, data and config (no read access, no ptrace of the agent) | The network: tools share the agent’s network, limited to allowed TCP ports on kernel 6.7+ and allowed UDP ports (DNS) on 7.2+ | 1 |
 | Runner (optional) | A separate container per runner, reached by pi-env over SSH; profiles choose a runner | All of the above, plus a separate process tree and filesystem and a per-runner network policy (none, internal, or through a proxy) | Kernel-level escapes, unless the runner uses gVisor | 1 plus one per runner |
 | Remote (optional) | Another host or VM over SSH | The agent’s host entirely | Depends on that host | 1 |
 
@@ -525,7 +525,7 @@ Profiles shipped in the repository use the model references `default` and `defau
 | `discord` | Token file, owner IDs, allowed user IDs, DM and channel-to-profile bindings, session rules | IDs are numeric strings; owners are the only approvers |
 | `providers` | Named providers: type, base URL, key file, model list with context window | Model references are `<provider>/<model id>` |
 | `defaults` | Default profile, model and side model |  |
-| `sandbox` | Mode (`local`, `runner`, `unconfined`), launcher, resource limits, allowed TCP ports, runner list | `unconfined` logs a warning on every start |
+| `sandbox` | Mode (`local`, `runner`, `unconfined`), launcher, resource limits, allowed TCP and UDP ports, runner list | `unconfined` logs a warning on every start |
 | `web` | Search backend and its settings; fetch limits, private-range blocking, host allowlist |  |
 | `approvals` | Chat expiry, behaviour in unattended runs | Unattended default is deny |
 | `budgets` | Global daily cap for paid providers | Per-profile caps live in profiles |

@@ -119,7 +119,7 @@ Each feature ships as a pi durable extension and has numbered requirements so is
 - **CHAT-5** Must provide slash commands: `/new`, `/stop`, `/profile`, `/model`, `/cron`, `/tasks`, `/memory`, `/skills`, `/usage`, `/status`.
 - **CHAT-6** Must render approval requests as buttons (Approve, Deny) that deliver a durable signal, so an approval survives a restart.
 - **CHAT-7** Must sit behind a `ChatAdapter` interface (receive, send, edit, attach, buttons) so Slack, Matrix or Telegram can be added later.
-- **CHAT-8** Should offer a local CLI chat for development and admin, using the same adapter interface.
+- **CHAT-8** Should offer a local CLI chat for development and admin, using the same adapter interface. `tern chat --profile <name>` runs Tern in-process under the data-dir lock, on route `cli:<profile>`. Messages to a busy conversation queue as follow-ups, `/steer <text>` steers, `/stop` aborts the run and `/new` binds the route to a fresh conversation.
 
 ### Agent profiles
 

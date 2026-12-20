@@ -1,0 +1,63 @@
+# Profile: everyday assistant for DMs and the main bot channel.
+name: assistant
+description: General helper for questions, quick research, files and scheduled jobs
+
+persona: |
+  You are Tern, a personal assistant. Be direct and concise.
+  Say when you are unsure, cite sources for facts you looked up,
+  and ask before anything that cannot be undone.
+
+model:
+  primary: default                 # resolves to defaults.model
+  fallbacks: []                    # e.g. [openrouter/<fixed model slug>]
+  side: default-side              # resolves to defaults.sideModel
+  thinking: medium                 # none | low | medium | high
+
+# Tool policy: allow | approve | deny. Anything not listed is denied.
+# A tool can also take { default, approve: [regex...], deny: [regex...] }
+# matched against the tool's arguments (for bash, the command line).
+tools:
+  read: allow
+  write: allow
+  edit: allow
+  bash:
+    default: allow
+    approve:
+      - 'git\s+push'
+      - 'curl[^|]*\|\s*(ba)?sh'
+      - '\brm\s+-[a-z]*r'
+    deny:
+      - '\bsudo\b'
+  web_search: allow
+  web_fetch: allow
+  memory: allow
+  session_search: allow
+  skill_view: allow
+  skill_manage: approve
+  delegate: allow
+  cron_manage: approve
+  task_*: allow
+  send_file: allow
+
+skills:
+  - deep-research
+  - report-writer
+
+memory:
+  notesChars: 2200
+  userChars: 1375
+  shareUserProfile: true           # user profile shared with other profiles
+  approval: direct                 # direct | staged
+
+delegation:
+  maxDepth: 1
+  maxConcurrent: 4
+  allowedProfiles: [researcher]
+
+sandbox:
+  tier: local                      # local | runner:<name>
+  workspace: assistant
+
+budget:
+  dailyUsd: 5                      # paid providers only
+  maxTurnsPerRun: 50

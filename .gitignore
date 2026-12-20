@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+*.log
+
+# Personal and runtime state: never commit
+config/tern.yaml
+config/profiles/*.local.yaml
+*.db
+*.db-*
+data/
+workspaces/
+.env
+.env.*
+secrets/

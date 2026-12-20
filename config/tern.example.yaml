@@ -1,0 +1,117 @@
+# Tern main configuration (example).
+# Copy to config/tern.yaml. Secrets never go in this file: use *File paths
+# (Podman/Docker secrets) or environment variables named in the comments.
+# Validate with: tern config check
+version: 1
+
+instance:
+  name: tern
+  timezone: UTC                 # IANA zone used for cron jobs without their own
+  dataDir: /data                # SQLite state, FTS5 index, audit log
+  workspacesDir: /workspaces    # one subdirectory per profile
+  profilesDir: /config/profiles
+
+discord:
+  tokenFile: /run/secrets/discord_token          # or DISCORD_TOKEN_FILE
+  ownerIds: ["000000000000000000"]               # numeric user IDs; owners chat and approve
+  allowedUserIds: []                             # extra users who may chat (no approvals)
+  dm:
+    enabled: true
+    profile: assistant
+  guilds:
+    - id: "000000000000000000"
+      channels:
+        - id: "000000000000000000"
+          profile: assistant
+          freeResponse: true                     # answer without an @mention
+        - id: "000000000000000000"
+          profile: researcher
+          freeResponse: false
+  sessions:
+    perUserInSharedChannels: true
+    idleResetHours: 6
+    resetAtContextFraction: 0.6
+
+providers:
+  # Reference cloud provider (MODEL-7). Models resolve from pi-ai's OpenRouter
+  # catalog; budgets use the cost OpenRouter reports.
+  openrouter:
+    type: openrouter
+    apiKeyFile: /run/secrets/openrouter_key      # or OPENROUTER_API_KEY_FILE
+  # Reference local provider: any OpenAI-compatible server.
+  # local:
+  #   type: openai-compatible                    # llama.cpp, Strata, Ollama, vLLM, LM Studio
+  #   baseUrl: http://host.containers.internal:8080/v1
+  #   apiKeyFile: null
+  #   models:
+  #     - id: my-local-model
+  #       contextWindow: 131072
+  #       maxOutputTokens: 16384
+  #       supportsImages: false
+  # Claude consumer plans (Free/Pro/Max) cannot be used: Anthropic models need
+  # a Claude Platform API key (MODEL-6).
+  # anthropic:
+  #   type: anthropic
+  #   apiKeyFile: /run/secrets/anthropic_key
+
+defaults:
+  profile: assistant
+  # <provider>/<model id>; split on the first slash, so the model id may contain one.
+  # openrouter/auto picks a model per request; pin a fixed slug for steadier caching.
+  model: openrouter/openrouter/auto
+  sideModel: openrouter/openrouter/auto           # memory extraction, summaries
+
+sandbox:
+  mode: local                                    # local | runner | unconfined (warns on every start)
+  launcher:
+    kind: landrun                                # landrun | builtin (decided in M0)
+    path: /usr/local/bin/landrun
+  limits:
+    timeoutSeconds: 600
+    cpuSeconds: 300
+    memoryMb: 1024
+    processes: 128
+    fileSizeMb: 512
+  network:
+    allowTcpPorts: [53, 80, 443]                 # Landlock port rules, kernel 6.7+
+  runners: []
+  # runners:
+  #   - name: isolated
+  #     ssh:
+  #       host: runner
+  #       port: 2222
+  #       user: tern
+  #       keyFile: /run/secrets/runner_ssh_key
+  #       hostKeyFingerprint: "SHA256:..."
+
+web:
+  search:
+    backend: searxng                             # searxng | brave | tavily | exa
+    searxng:
+      baseUrl: http://host.containers.internal:8888
+    # brave:
+    #   apiKeyFile: /run/secrets/brave_key
+  fetch:
+    maxBytes: 2000000
+    timeoutSeconds: 20
+    blockPrivateRanges: true                     # SSRF guard (TOOL-3)
+    allowHosts: []                               # private hosts profiles may still fetch
+
+approvals:
+  chatExpiryMinutes: 60
+  unattended: deny                               # cron and background runs: approve means deny
+
+budgets:
+  dailyUsdGlobal: 10                             # paid providers only; local models are free
+
+mcp:
+  servers: []
+  # - name: example
+  #   transport: stdio                           # runs inside the sandbox, empty environment
+  #   command: ["npx", "-y", "some-mcp-server"]
+
+logging:
+  level: info                                    # debug | info | warn | error
+  messageContent: false                          # never log message text unless true
+  otel:
+    enabled: false

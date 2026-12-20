@@ -160,8 +160,17 @@ Iterate on single files; run the full set before opening or updating a PR.
 - Time comes from the Harness clock (`now`, `setTimer`) so tests can use a fake clock.
 - One process owns one SQLite file. Never open the database from a second process.
 - Chat platforms sit behind `ChatAdapter`; Discord code stays in `src/chat/discord/`.
-- Secrets are read only from files (`*File` config keys) and never placed in environment
-  variables, prompts, tool results, logs, errors or Discord messages.
+- Configuration comes from environment variables, then `config/tern.yaml` and profile
+  files, then built-in defaults (highest precedence first). Settings map to
+  `TERN_<SECTION>__<KEY>` (e.g. `TERN_LOGGING__LEVEL`).
+- Secrets come from an env var holding the value (`TERN_DISCORD_TOKEN`), or a path to a
+  file given by a `_FILE` env var or a `*File` config key. Setting both a value and its
+  `_FILE` form is a start-up error. Secret values written inline in config files are rejected.
+- Secret values never appear in prompts, tool results, logs, errors, `tern config check`
+  output or Discord messages.
+- Tool processes never inherit the agent's environment: they start with an allowlist
+  (PATH, HOME, LANG, TERM, TZ). Tests must prove a confined tool sees no secret variable
+  and cannot read the agent's `/proc/<pid>/environ`.
 - Every agent-issued command and file operation goes through the sandbox (Landlock
   launcher locally, or a runner). No `child_process` calls anywhere else.
 - Fail closed: missing policy, unavailable sandbox or expired approval means refusal.
@@ -169,8 +178,6 @@ Iterate on single files; run the full set before opening or updating a PR.
 - All agent web access goes through the SSRF guard (TOOL-3); all outbound Discord
   messages and reports go through redaction.
 - No `eval`, `new Function`, or dynamic `import()` of user-controlled paths.
-- Never implement Claude consumer-plan (Free/Pro/Max) OAuth login. Anthropic models use a
-  Claude Platform API key only (MODEL-6).
 
 ## 14. Testing rules
 

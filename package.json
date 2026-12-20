@@ -1,0 +1,30 @@
+{
+	"name": "tern",
+	"version": "0.0.0",
+	"description": "Lean, durable, security-first personal AI agent built on pi durable",
+	"license": "MIT",
+	"private": true,
+	"type": "module",
+	"engines": {
+		"node": ">=22.19"
+	},
+	"scripts": {
+		"lint": "biome check",
+		"typecheck": "tsc --noEmit",
+		"test": "vitest run --project unit --project extension --project scheduler --project contract --project e2e",
+		"test:durability": "vitest run --project durability",
+		"test:sandbox": "vitest run --project sandbox",
+		"test:live": "vitest run --project live",
+		"build": "tsc -p tsconfig.build.json"
+	},
+	"dependencies": {
+		"@earendil-works/pi-durable": "1.10.0"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.11",
+		"@types/node": "22.20.8",
+		"@vitest/coverage-v8": "5.1.2",
+		"typescript": "7.1.2",
+		"vitest": "5.1.2"
+	}
+}

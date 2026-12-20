@@ -152,7 +152,7 @@ Each feature ships as a pi durable extension and has numbered requirements so is
 
 - **SBX-1** Must run every agent-issued command and file operation confined, never with the agent process’s own access.
 - **SBX-2** Must default to the **local** sandbox: a child process in the agent’s own container, started through a Landlock launcher that grants read access to system directories and read-write access only to the profile’s workspace. The data volume, config and secrets are unreadable to it.
-- **SBX-3** Must start tool processes with a scrubbed environment, resource limits (CPU time, memory, processes, file size) and a timeout, and kill the whole process group on stop.
+- **SBX-3** Must start tool processes with an allowlisted environment (`PATH`, `HOME`, `LANG`, `TERM`, `TZ` only; nothing inherited from the agent, so no secret variable reaches a tool), resource limits (CPU time, memory, processes, file size) and a timeout, and kill the whole process group on stop.
 - **SBX-4** Must fail closed: if Landlock is unavailable, shell and file tools are disabled unless the operator sets `sandbox.mode: unconfined`, which logs a warning on every start.
 - **SBX-5** Must support optional **runner** sandboxes: one or more separate containers or SSH hosts reached through pi-env, selectable per profile, each with its own network policy (none, internal, or through a proxy).
 - **SBX-6** Must keep provider keys and the bot token out of every sandbox; per-task credentials are injected only when a profile allows it.
@@ -251,7 +251,7 @@ The agent holds the secrets and the state; confined tool processes in the same c
 
 - **Kernel requirements.** Landlock needs a host kernel 5.13+ with Landlock enabled; network rules need 6.7+. The default seccomp profiles of rootless Podman and Docker must allow the Landlock system calls. Verified on 2026-12-20 on mindflayer (Fedora 44, SELinux enforcing, rootless Podman): confined tools run, a file outside the granted paths is unreadable, and the workspace is writable. The M0 spike still covers ptrace, port rules and the no-Landlock fallback; without Landlock, tools stay disabled (SBX-4).
 - **Launcher.** Either [landrun](https://github.com/Zouuup/landrun) (MIT, Go, static releases with build attestations, packaged in Debian) or a small launcher of our own on the go-landlock or Rust `landlock` library. Decided in M0.
-- **Secrets.** In every tier the agent reads secrets only from files, never environment variables, so nothing sensitive sits in its environment or on a path the launcher grants.
+- **Secrets.** In every tier the agent reads secrets from environment variables or from files (see Environment variables and secrets). Neither reaches a tool: tool processes start with an allowlisted environment (SBX-3), secret files sit on paths the launcher never grants, and a confined process cannot read the agent’s `/proc/<pid>/environ`.
 - **Choosing a tier.** Local suits most personal use. A profile that runs code against untrusted content (for example a researcher that executes downloaded scripts) should be pinned to a runner when one exists; otherwise its `bash` is approval-required.
 - **Native mode.** Without a container, the same launcher confines tools on the host.
 
@@ -306,7 +306,7 @@ The model’s output is treated as untrusted, because anything it reads (a web p
 
 1. **Deny by default.** A profile gets no tool, network destination or credential it does not list.
 2. **Isolate execution.** All commands and file edits run confined: Landlock child processes by default, runner containers optionally. The agent container has no container socket and no host mounts beyond its data and workspace volumes.
-3. **Secrets stay home.** Provider keys and the Discord token live only in the agent process, loaded from secret files. They never enter a prompt, a tool result or the sandbox.
+3. **Secrets stay home.** Provider keys and the Discord token live only in the agent process, loaded from environment variables or secret files. They never enter a prompt, a tool result, a log, an error, `tern config check` output, a Discord message or the sandbox.
 4. **Humans approve risk.** Risky calls park on a durable approval that only listed approvers can answer, and that expires.
 5. **Everything is recorded.** Each tool call, approval, memory write and outbound message lands in an append-only audit log.
 6. **Fail closed.** A missing policy, an unreachable sandbox, or an approval timeout blocks the action.
@@ -335,9 +335,10 @@ The model’s output is treated as untrusted, because anything it reads (a web p
 
 ### Credential handling
 
-- Secrets come from files (`*_FILE` variables, Podman or Docker secrets), never from the config file in git.
+- Secrets come from an environment variable holding the value, or from a file named by a `_FILE` environment variable or a `*File` config key (Podman or Docker secrets mount there). A secret value written inline in a config file is rejected. See Environment variables and secrets.
+- Tool processes never inherit the agent’s environment (SBX-3), so a secret held in an environment variable is as far from the sandbox as one held in a file.
 - A profile that needs a credential for a task (for example a scoped GitHub token) names it; it is injected into that one sandbox command’s environment and redacted from its output.
-- Tokens are read on use, so rotating a secret file needs no restart.
+- File secrets are read on use, so rotating a secret file needs no restart. A secret given as an environment variable changes only on restart.
 
 ## Memory design
 
@@ -393,7 +394,9 @@ tern/
 │   ├── extensions/    # cron, delegate, memory, skills, tasks, web, mcp, approvals
 │   └── sandbox/       # local Landlock launcher, runner (pi-env), ssh host
 ├── skills/            # bundled skills (deep-research, report-writer, ...)
-├── profiles/          # example profiles (assistant, researcher, ops)
+├── config/
+│   ├── tern.example.yaml  # annotated main config (tern.yaml itself is gitignored)
+│   └── profiles/      # example profiles (assistant, researcher, ops)
 ├── Containerfile      # targets: tern (default), tern-runner (optional)
 ├── deploy/
 │   ├── compose.yaml   # Podman Compose or Docker Compose
@@ -401,9 +404,12 @@ tern/
 ├── test/
 │   ├── unit/          # mirrors src/, pure logic
 │   ├── extension/     # extensions in a real Harness with the faux model
+│   ├── scheduler/     # cron fires and catch-up on a fake clock
+│   ├── contract/      # env conformance and the shared chat adapter suite
 │   ├── durability/    # kill-and-reopen scenarios
 │   ├── sandbox/       # Landlock and runner isolation checks
-│   └── e2e/           # scripted Discord conversations
+│   ├── e2e/           # scripted Discord conversations
+│   └── live/          # real providers; nightly and before release only
 └── .github/           # workflows, CODEOWNERS, PR template, Renovate config
 ```
 
@@ -565,6 +571,27 @@ budget: { dailyUsd: 5, maxTurnsPerRun: 50 }
 - A trailing `*` matches a tool family (`task_*`).
 - In unattended runs (cron, background subagents), `approve` resolves to deny unless the cron job sets `allowApprovals: true`.
 - Subagents get the intersection of their own profile’s policy and the caller’s, so delegation can never widen access.
+
+### Environment variables and secrets
+
+Every setting can also come from the environment. Precedence, highest first: environment variables, then `config/tern.yaml` and the profile files, then built-in defaults.
+
+- **Settings.** A setting maps to `TERN_<SECTION>__<KEY>`: upper case, `__` between levels, and camelCase keys split by `_` (`logging.level` is `TERN_LOGGING__LEVEL`, `web.fetch.maxBytes` is `TERN_WEB__FETCH__MAX_BYTES`). Values are validated with the same schema as the file, so a bad value fails start-up like a bad file entry.
+- **Secrets.** Each secret has a flat name. Set the value directly, or set the `_FILE` form to a path holding it; a `*File` key in `tern.yaml` does the same.
+
+| Secret | Value variable | File variable | Config key |
+| --- | --- | --- | --- |
+| Discord bot token | `TERN_DISCORD_TOKEN` | `TERN_DISCORD_TOKEN_FILE` | `discord.tokenFile` |
+| Provider API key | `TERN_<PROVIDER>_API_KEY` (for example `TERN_OPENROUTER_API_KEY`) | `TERN_<PROVIDER>_API_KEY_FILE` | `providers.<name>.apiKeyFile` |
+| Search backend API key | `TERN_<BACKEND>_API_KEY` (for example `TERN_BRAVE_API_KEY`) | `TERN_<BACKEND>_API_KEY_FILE` | `web.search.<backend>.apiKeyFile` |
+| Runner SSH key | `TERN_RUNNER_<NAME>_SSH_KEY` | `TERN_RUNNER_<NAME>_SSH_KEY_FILE` | `sandbox.runners[].ssh.keyFile` |
+
+`<PROVIDER>`, `<BACKEND>` and `<NAME>` are the configured name in upper case, with `-` written as `_`.
+
+- **Conflicts.** Setting both a secret’s value variable and its `_FILE` variable is a start-up error. An environment variable overrides a `*File` key in `tern.yaml`.
+- **Inline secrets.** A secret value written in `tern.yaml` or a profile file is rejected.
+- **Never shown.** Secret values never appear in prompts, tool results, logs, errors, `tern config check` output or Discord messages. `tern config check` reports only where each secret came from (variable or file path).
+- **Never inherited.** Tool processes start with an allowlisted environment (SBX-3), and tests prove a confined tool sees no secret variable and cannot read the agent’s `/proc/<pid>/environ`.
 
 ## Roadmap
 

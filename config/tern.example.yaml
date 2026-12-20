@@ -1,7 +1,14 @@
 # Tern main configuration (example).
-# Copy to config/tern.yaml. Secrets never go in this file: use *File paths
-# (Podman/Docker secrets) or environment variables named in the comments.
+# Copy to config/tern.yaml. Secret values never go in this file: use *File paths
+# (Podman/Docker secrets) or the environment variables named in the comments.
 # Validate with: tern config check
+#
+# Environment variables override this file. Settings use TERN_<SECTION>__<KEY>
+# (camelCase split by _), for example:
+#   TERN_LOGGING__LEVEL=debug            # logging.level
+#   TERN_WEB__FETCH__MAX_BYTES=1000000   # web.fetch.maxBytes
+# Each secret takes either its value or a _FILE path, never both:
+#   TERN_DISCORD_TOKEN=...   or   TERN_DISCORD_TOKEN_FILE=/run/secrets/discord_token
 version: 1
 
 instance:
@@ -12,7 +19,7 @@ instance:
   profilesDir: /config/profiles
 
 discord:
-  tokenFile: /run/secrets/discord_token          # or DISCORD_TOKEN_FILE
+  tokenFile: /run/secrets/discord_token          # or TERN_DISCORD_TOKEN(_FILE)
   ownerIds: ["000000000000000000"]               # numeric user IDs; owners chat and approve
   allowedUserIds: []                             # extra users who may chat (no approvals)
   dm:
@@ -37,12 +44,12 @@ providers:
   # catalog; budgets use the cost OpenRouter reports.
   openrouter:
     type: openrouter
-    apiKeyFile: /run/secrets/openrouter_key      # or OPENROUTER_API_KEY_FILE
+    apiKeyFile: /run/secrets/openrouter_key      # or TERN_OPENROUTER_API_KEY(_FILE)
   # Reference local provider: any OpenAI-compatible server.
   # local:
   #   type: openai-compatible                    # llama.cpp, Strata, Ollama, vLLM, LM Studio
   #   baseUrl: http://host.containers.internal:8080/v1
-  #   apiKeyFile: null
+  #   apiKeyFile: null                           # or TERN_LOCAL_API_KEY(_FILE)
   #   models:
   #     - id: my-local-model
   #       contextWindow: 131072
@@ -52,7 +59,7 @@ providers:
   # a Claude Platform API key (MODEL-6).
   # anthropic:
   #   type: anthropic
-  #   apiKeyFile: /run/secrets/anthropic_key
+  #   apiKeyFile: /run/secrets/anthropic_key     # or TERN_ANTHROPIC_API_KEY(_FILE)
 
 defaults:
   profile: assistant
@@ -81,7 +88,7 @@ sandbox:
   #       host: runner
   #       port: 2222
   #       user: tern
-  #       keyFile: /run/secrets/runner_ssh_key
+  #       keyFile: /run/secrets/runner_ssh_key   # or TERN_RUNNER_ISOLATED_SSH_KEY(_FILE)
   #       hostKeyFingerprint: "SHA256:..."
 
 web:
@@ -90,7 +97,7 @@ web:
     searxng:
       baseUrl: http://host.containers.internal:8888
     # brave:
-    #   apiKeyFile: /run/secrets/brave_key
+    #   apiKeyFile: /run/secrets/brave_key       # or TERN_BRAVE_API_KEY(_FILE)
   fetch:
     maxBytes: 2000000
     timeoutSeconds: 20
@@ -111,7 +118,7 @@ mcp:
   #   command: ["npx", "-y", "some-mcp-server"]
 
 logging:
-  level: info                                    # debug | info | warn | error
+  level: info                                    # debug | info | warn | error; or TERN_LOGGING__LEVEL
   messageContent: false                          # never log message text unless true
   otel:
     enabled: false

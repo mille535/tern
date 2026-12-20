@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work as the spec or docs say it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Do not paste secrets, tokens or private message content.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tern version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Native or container (Podman or Docker), OS and kernel, sandbox mode.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Redact anything sensitive.
+      render: text

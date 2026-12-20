@@ -1,0 +1,28 @@
+name: Feature
+description: Work that implements or changes a spec requirement.
+labels: [feature]
+body:
+  - type: input
+    id: requirement
+    attributes:
+      label: Requirement IDs
+      description: IDs from docs/spec.md, for example CRON-4. Use "new" if the spec needs a new requirement.
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+    validations:
+      required: true
+  - type: textarea
+    id: tasks
+    attributes:
+      label: Tasks
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Checkable outcomes, one per line.
+    validations:
+      required: true

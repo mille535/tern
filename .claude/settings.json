@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Bash(gh pr merge *)",
+      "Bash(gh pr review *)",
+      "Bash(gh repo edit *)",
+      "Bash(gh repo delete *)",
+      "Bash(gh secret *)",
+      "Bash(git push --force *)",
+      "Read(./config/tern.yaml)"
+    ],
+    "ask": [
+      "Bash(gh api *)"
+    ]
+  }
+}

@@ -128,9 +128,11 @@ resolves the doubt, or when Kirk has already answered the question.
 
 - You work in a dedicated VM (Fedora with rootless Podman). Install what you need there;
   nothing you do should require changes on Kirk's own machines.
-- Your GitHub access is a token scoped to `mille535/tern` only. Never ask for, store or use
-  Kirk's personal credentials, SSH keys or provider keys. Tests use the faux provider;
-  live tests run only in CI with repository secrets.
+- GitHub access in this VM is the machine account `mille535-agent`, a Write collaborator on
+  `mille535/tern` only. Never merge or approve PRs, push to `main`, or change repository
+  settings, rules or secrets; Kirk reviews and merges. Use only the credentials already set
+  up in the VM; never ask for, store or use Kirk's personal credentials or keys.
+- Tests use the faux provider; live tests run only in CI with repository secrets.
 
 ## 12. Commands
 
@@ -185,7 +187,7 @@ Iterate on single files; run the full set before opening or updating a PR.
 - One issue per branch: `feat/<issue-number>-<slug>`, `fix/...`, `chore/...`.
 - PR description: what changed, requirement IDs (`Implements CRON-4`), verification output,
   any new dependency and why. Aim for under 400 changed lines excluding tests and lockfile.
-- CI must be green. Don't merge your own PRs; Kirk reviews and merges.
+- CI must be green. Never merge or approve PRs; Kirk reviews and merges.
 - Never edit `.github/workflows/` to skip, soften or bypass checks.
 
 Done means: acceptance criteria met; lint, typecheck and all offline test layers pass with

@@ -24,7 +24,7 @@ gh api "repos/$REPO/milestones" -f title="M0 Foundation" \
 
 for file in "$DIR"/*.md; do
   title=$(sed -n '1s/^# //p' "$file")
-  labels=$(sed -n '2s/^Labels: //p' "$file")
+  labels=$(sed -n '2s/^Labels: //p' "$file" | tr -d ' ')
   body=$(tail -n +3 "$file")
   echo "Creating: $title"
   gh issue create --repo "$REPO" --title "$title" --label "$labels" \

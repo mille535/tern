@@ -81,7 +81,7 @@ sandbox:
     processes: 128
     fileSizeMb: 512
   network:
-    allowTcpPorts: [53, 80, 443]                 # Landlock port rules; the sandbox needs ABI 10 (kernel 7.2+)
+    allowTcpPorts: [53, 80, 443]                 # Landlock port rules; TCP needs ABI 4+, UDP ABI 10+
     allowUdpPorts: [53]                          # DNS
   runners: []
   # runners:

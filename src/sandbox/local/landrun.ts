@@ -6,7 +6,10 @@ export interface LocalPolicy {
 	readonly workspace: string;
 	/** TCP ports the tool may connect to (Landlock ABI 4+). */
 	readonly tcpPorts: readonly number[];
-	/** UDP ports the tool may send to, such as 53 for DNS (Landlock ABI 10+). */
+	/**
+	 * UDP ports the tool may send to, such as 53 for DNS. Enforced on Landlock ABI
+	 * 10+ only; on older kernels UDP is not restricted (see LocalSandbox.unenforced).
+	 */
 	readonly udpPorts: readonly number[];
 	/** Value of TZ in the tool's environment. Defaults to UTC. */
 	readonly timeZone?: string;
@@ -25,6 +28,9 @@ export const SYSTEM_READ_WRITE: readonly string[] = ["/dev/null"];
 /** The only environment variables a tool process receives (SBX-3). */
 export const ENV_ALLOWLIST = ["PATH", "HOME", "LANG", "TERM", "TZ"] as const;
 export type ToolEnv = Record<(typeof ENV_ALLOWLIST)[number], string>;
+
+/** First Landlock ABI that restricts UDP; landrun refuses UDP rules below it. */
+export const UDP_ABI = 10;
 
 const TOOL_PATH =
 	"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -62,12 +68,14 @@ export function toolEnv(policy: LocalPolicy): ToolEnv {
 }
 
 /**
- * landrun arguments that run argv under the policy. Never uses --best-effort or
- * any --unrestricted-* flag: if the kernel cannot enforce a rule, landrun refuses.
+ * landrun arguments that run argv under the policy on a kernel with Landlock `abi`.
+ * Never uses --best-effort or any --unrestricted-* flag: if the kernel cannot
+ * enforce a rule, landrun refuses. UDP rules are passed only from UDP_ABI on.
  */
 export function landrunArgs(
 	policy: LocalPolicy,
 	argv: readonly string[],
+	abi: number,
 ): string[] {
 	if (argv.length === 0) {
 		throw new Error("command is empty");
@@ -82,7 +90,10 @@ export function landrunArgs(
 	for (const path of SYSTEM_READ_WRITE) args.push("--rw", path);
 	args.push("--rwx", policy.workspace);
 	for (const port of policy.tcpPorts) args.push("--connect-tcp", String(port));
-	for (const port of policy.udpPorts) args.push("--connect-udp", String(port));
+	if (abi >= UDP_ABI) {
+		for (const port of policy.udpPorts)
+			args.push("--connect-udp", String(port));
+	}
 	for (const name of ENV_ALLOWLIST) args.push("--env", name);
 	args.push("--", ...argv);
 	return args;

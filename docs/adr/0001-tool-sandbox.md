@@ -101,12 +101,23 @@ The wrapper in `src/sandbox/local/` is the only code that starts it.
 
 ## Known gaps and follow-ups
 
-1. **Kernels older than ABI 10: fail closed (decided by Kirk).**
+1. **Kernels older than ABI 6: fail closed; ABI 6 to 9: run without UDP rules (decided by
+   Kirk, #20; this replaces the earlier ABI 10 floor).**
    - Below ABI 10, landrun cannot restrict UDP: it refuses `--connect-udp`, and with no UDP
-     ports listed it leaves UDP open with a warning. Below ABI 4 the same holds for TCP.
-   - `openLocalSandbox` therefore refuses any ABI older than v10
-     (`MIN_LANDLOCK_ABI`), so tools stay disabled there (SBX-4).
-   - The CI sandbox job (#2) needs a runner whose kernel has ABI 10 (Linux 7.2+).
+     ports listed it leaves UDP open with a warning. Below ABI 9 pathname UNIX socket
+     connections are not restricted either.
+   - The ABI 10 floor bought little: port rules do not limit destinations, and TCP 443 and
+     UDP 53 stay open to any host. It disabled tools on current Ubuntu kernels (ABI 8) and
+     kept the sandbox tests off GitHub-hosted runners.
+   - `openLocalSandbox` refuses any ABI older than v6 (`MIN_LANDLOCK_ABI`), the first that
+     scopes signals and abstract sockets (SBX-4). From v6 it passes `--connect-udp` only on
+     v10+, and `LocalSandbox.unenforced` lists what the kernel cannot enforce, for the
+     start-up warning.
+   - A probe of landrun v0.2.0 in strict mode on hosted runners
+     ([run](https://github.com/mille535/tern/actions/runs/50667048925)) confirmed this:
+     - On ABI 8 it runs without UDP rules, refuses `--connect-udp`, denies unlisted TCP
+       ports and denies signalling the parent.
+     - On ABI 4 it lets a tool signal the parent.
 2. **`/proc` is readable (accepted by Kirk).** Tools can read other processes' `cmdline`
    and `status`, but not `environ` or `mem`. The agent must never put a secret in a
    process's argv.

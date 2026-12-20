@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { type LocalPolicy, landrunArgs, toolEnv } from "./landrun.js";
+import { type LocalPolicy, landrunArgs, toolEnv, UDP_ABI } from "./landrun.js";
 
 export type { LocalPolicy } from "./landrun.js";
 
@@ -18,10 +18,24 @@ export interface LandlockStatus {
 }
 
 /**
- * Oldest Landlock ABI the sandbox accepts: v10 is the first that restricts UDP as
- * well as files and TCP. On an older kernel tools stay disabled (fail closed).
+ * Oldest Landlock ABI the sandbox accepts: v6 restricts files (v1) and TCP ports
+ * (v4), and scopes signals and abstract UNIX sockets so a tool cannot reach the
+ * agent process. On an older kernel tools stay disabled (fail closed, SBX-4).
  */
-export const MIN_LANDLOCK_ABI = 10;
+export const MIN_LANDLOCK_ABI = 6;
+
+/** Restrictions newer than MIN_LANDLOCK_ABI, with the ABI that first enforces each. */
+const NEWER_RESTRICTIONS: readonly (readonly [number, string])[] = [
+	[9, "pathname UNIX socket connections"],
+	[UDP_ABI, "UDP ports"],
+];
+
+/** What the sandbox cannot enforce on this ABI, for the operator's start-up warning. */
+export function unenforcedOn(abi: number): string[] {
+	return NEWER_RESTRICTIONS.filter(([since]) => abi < since).map(
+		([since, what]) => `${what} (needs Landlock ABI v${since})`,
+	);
+}
 
 /** Thrown when tools must stay disabled because Landlock cannot be enforced (SBX-4). */
 export class SandboxUnavailableError extends Error {
@@ -30,6 +44,8 @@ export class SandboxUnavailableError extends Error {
 
 export interface LocalSandbox {
 	readonly abi: number;
+	/** Restrictions this kernel cannot enforce; empty on ABI 10+. Log them at start. */
+	readonly unenforced: readonly string[];
 	/** Runs argv confined, in the workspace, with only the allowlisted environment. */
 	run(argv: readonly string[]): Promise<RunResult>;
 }
@@ -109,13 +125,15 @@ export async function openLocalSandbox(
 	}
 	if (status.abi < MIN_LANDLOCK_ABI) {
 		throw new SandboxUnavailableError(
-			`Landlock ABI v${status.abi} cannot restrict UDP (needs v${MIN_LANDLOCK_ABI}, kernel 7.2+), so shell and file tools are disabled`,
+			`Landlock ABI v${status.abi} cannot keep tools from signalling the agent (needs v${MIN_LANDLOCK_ABI}), so shell and file tools are disabled`,
 		);
 	}
 	const env = toolEnv(policy);
+	const { abi } = status;
 	return {
 		abi: status.abi,
+		unenforced: unenforcedOn(status.abi),
 		run: (argv) =>
-			exec(launcher, landrunArgs(policy, argv), env, policy.workspace),
+			exec(launcher, landrunArgs(policy, argv, abi), env, policy.workspace),
 	};
 }

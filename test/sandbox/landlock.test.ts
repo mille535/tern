@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import type { RunResult } from "../../src/sandbox/local/index.js";
-import { ENV_ALLOWLIST } from "../../src/sandbox/local/landrun.js";
+import { ENV_ALLOWLIST, UDP_ABI } from "../../src/sandbox/local/landrun.js";
 import { IMAGE } from "./probe/constants.js";
 
 const SECRET = "sentinel-discord-token-6b1f";
@@ -15,6 +15,7 @@ const DATA = "sentinel-state-17d2";
 
 interface ChecksOutput {
 	abi: number;
+	unenforced: string[];
 	agentReads: { data: string; secret: string };
 	udpReceived: string[];
 	results: Record<string, RunResult>;
@@ -166,14 +167,25 @@ describe("a confined tool (question 2)", () => {
 		expectControlOk("signalAgent");
 	});
 
-	it("can reach only the allowed TCP and UDP ports", () => {
+	it("can reach only the allowed TCP ports", () => {
 		expectOk("curl", "agent-http-ok");
 		expectDenied("tcpDenied");
 		expectControlOk("tcpDenied");
+	});
+
+	// UDP rules need ABI 10 (#20): below it UDP is open and the sandbox says so.
+	it("can send UDP only to allowed ports from ABI 10, and reports it below", () => {
 		expect(result("udpAllowed").code).toBe(0);
-		expectDenied("udpDenied");
-		expectControlOk("udpDenied");
-		expect(out.udpReceived).toEqual(["allowed"]);
+		if (out.abi >= UDP_ABI) {
+			expectDenied("udpDenied");
+			expectControlOk("udpDenied");
+			expect(out.udpReceived).toEqual(["allowed"]);
+			expect(out.unenforced).toEqual([]);
+		} else {
+			expect(result("udpDenied").code).toBe(0);
+			expect([...out.udpReceived].sort()).toEqual(["allowed", "denied"]);
+			expect(out.unenforced).toContain("UDP ports (needs Landlock ABI v10)");
+		}
 	});
 });
 

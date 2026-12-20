@@ -47,8 +47,9 @@ function podmanRun(mode: string, extra: readonly string[] = []): unknown {
 			`--env=TERN_OPENROUTER_API_KEY=${SECRET_IN_ENV}`,
 			"--env=TERN_DISCORD_TOKEN_FILE=/run/secrets/discord_token",
 			...extra,
+			// The image starts Tern; the probe replaces it.
+			"--entrypoint=node",
 			IMAGE,
-			"node",
 			"/probe/test/sandbox/probe/agent.js",
 			mode,
 		],

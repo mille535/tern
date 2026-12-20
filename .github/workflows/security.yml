@@ -1,5 +1,5 @@
-# Security scans on every PR and weekly (spec: CI pipeline). Trivy on the images
-# arrives with the image build (#9).
+# Security scans on every PR and weekly (spec: CI pipeline). Trivy scans the
+# image in ci.yml's image job, right after it is built.
 name: security
 
 on:

@@ -462,7 +462,7 @@ Workflow hygiene: actions pinned to commit SHAs, `permissions:` set per job to t
 
 ### Images
 
-- **Tern** (`ghcr.io/mille535/tern`): `node:22-bookworm-slim` plus the tool runtime (`bash`, `git`, `curl`, `ripgrep`, `python3`, `jq`), `openssh-client` for runners, and the Landlock launcher verified by SHA-256. Runs as UID 10001 with a read-only root and two volumes: `/data` for state and `/workspaces` for tool files.
+- **Tern** (`ghcr.io/mille535/tern`): `node:22-bookworm-slim` plus the tool runtime (`bash`, `git`, `curl`, `ripgrep`, `python3`, `jq`), `openssh-client` for runners, and the Landlock launcher verified by SHA-256. Runs as UID 10001 with a read-only root and two volumes: `/data` for state and `/workspaces` for tool files. Config is read from `/config/tern.yaml`; `HOME` is `/tmp`, a tmpfs. The JavaScript is built once on the build machine (no native modules), so only the runtime layer is per architecture. Health: `curl` against `127.0.0.1:8090/healthz`, in the image and in the compose and Quadlet files.
 - **Tern runner** (`ghcr.io/mille535/tern-runner`, optional): a second target of the same Containerfile with the tool runtime, the pi-env daemon and an SSH server that accepts only the agent’s key and runs only the daemon. No Node and no agent code.
 - **Egress proxy** (optional): any allowlisting HTTP proxy, such as tinyproxy or Squid, in front of runners that need host-level egress control. Not built by this repository.
 
@@ -484,7 +484,7 @@ services:
       - tern-data:/data:Z
       - tern-workspaces:/workspaces:Z
       - ./config:/config:ro,Z
-    secrets: [discord_token, anthropic_key]
+      - ./secrets:/run/secrets:ro,Z   # discord_token, model keys, as *File paths
     networks: [default, runners]
     restart: unless-stopped
 
@@ -505,7 +505,7 @@ networks:
   runners: { internal: true }
 ```
 
-By default only the `tern` service runs. Tool processes share the agent’s network, so outbound control for tools comes from Landlock port rules and approvals; a runner on the internal network, optionally behind a proxy, adds host-level control. A local model server on the LAN needs no extra setup.
+Secrets are a read-only directory mounted at `/run/secrets` rather than compose `secrets:`: rootless Podman cannot mount a single secret file there on a read-only root. The Quadlet unit uses Podman secrets (`Secret=`), which can. By default only the `tern` service runs. Tool processes share the agent’s network, so outbound control for tools comes from Landlock port rules and approvals; a runner on the internal network, optionally behind a proxy, adds host-level control. A local model server on the LAN needs no extra setup.
 
 **Native.** `npm install -g @mille535/tern` (or a release tarball) plus a systemd user unit. Tools run under the same Landlock launcher on the host. A runner can be a Podman container the agent reaches with `podman exec -i`, or a remote host over SSH. Running tools without confinement needs `sandbox.mode: unconfined` and logs a warning on every start.
 

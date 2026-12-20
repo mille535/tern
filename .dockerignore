@@ -1,0 +1,8 @@
+# Build context for the Containerfile (read by Podman and Docker). Only package
+# files, tsconfigs and src/ are copied; personal config and state never enter it.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!src/

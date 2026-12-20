@@ -1,0 +1,34 @@
+# Tern with Podman Compose or Docker Compose (spec: Running it).
+#   mkdir -p config secrets && cp ../config/tern.example.yaml config/tern.yaml
+#   put the model key in secrets/model_api_key (mounted at /run/secrets) and
+#   point the provider at it:
+#     apiKeyFile: /run/secrets/model_api_key
+#   podman compose up -d   (or: docker compose up -d)
+# The optional runner service arrives with its image in M5.
+services:
+  tern:
+    image: ghcr.io/mille535/tern:0.1
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    mem_limit: 2g
+    tmpfs: ["/tmp:size=512m,nosuid"]
+    volumes:
+      - tern-data:/data:Z
+      - tern-workspaces:/workspaces:Z
+      - ./config:/config:ro,Z
+      # Secret files as a directory: rootless Podman cannot mount a single
+      # compose secret file under /run/secrets on a read-only root.
+      - ./secrets:/run/secrets:ro,Z
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8090/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  tern-data:
+  tern-workspaces:

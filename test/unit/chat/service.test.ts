@@ -7,8 +7,13 @@ import {
 	fauxAssistantMessage,
 	fauxProvider,
 	fauxText,
+	fauxToolCall,
 } from "@earendil-works/pi-ai";
-import type { Harness } from "@earendil-works/pi-durable";
+import {
+	defineExtension,
+	defineTool,
+	type Harness,
+} from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import { type Chat, RoutesDoc, startChat } from "../../../src/chat/service.js";
 import { loadConfig } from "../../../src/core/config/index.js";
@@ -18,6 +23,7 @@ import {
 	openDurable,
 } from "../../../src/core/durable.js";
 import { createLogger } from "../../../src/core/log.js";
+import { approvalsExtension } from "../../../src/extensions/approvals/index.js";
 import { configDir, MINIMAL_MAIN, SECRET_ENV } from "../core/config/helpers.js";
 import { memoryAdapter } from "./memory-adapter.js";
 
@@ -28,6 +34,21 @@ persona: You are a test persona.
 model:
   primary: default
 `;
+
+const deployed: unknown[] = [];
+const deploy = defineTool({
+	name: "deploy",
+	description: "Deploy a service",
+	parameters: {
+		type: "object",
+		properties: { service: { type: "string" } },
+		required: ["service"],
+	},
+	execute: async (args: unknown) => {
+		deployed.push(args);
+		return { output: [{ type: "text" as const, text: "deployed" }] };
+	},
+});
 
 /** Lets a test hold a faux answer until it calls release(). */
 function held(text: string) {
@@ -52,9 +73,10 @@ function held(text: string) {
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
 	for (const step of cleanup.splice(0).reverse()) await step();
+	deployed.length = 0;
 });
 
-async function setup(options: { file?: string } = {}) {
+async function setup(options: { file?: string; expiryMs?: number } = {}) {
 	const dir = configDir({
 		"tern.yaml": MINIMAL_MAIN,
 		"profiles/assistant.yaml": PROFILE,
@@ -73,7 +95,13 @@ async function setup(options: { file?: string } = {}) {
 	const durable: Durable = await openDurable({
 		file,
 		models,
-		extensions: [],
+		extensions: [
+			approvalsExtension({
+				needsApproval: (call) => call.name === "deploy",
+				expiryMs: options.expiryMs ?? 60_000,
+			}),
+			defineExtension({ name: "test-tools", tools: [deploy] }),
+		],
 		onReport: () => {},
 	});
 	const adapter = memoryAdapter();
@@ -251,5 +279,105 @@ describe("startChat", () => {
 
 		const second = await setup({ file: first.file });
 		expect((await routeOf(second.harness))?.conversation).toBe(id);
+	});
+});
+
+describe("approval prompts", () => {
+	const callDeploy = () =>
+		fauxAssistantMessage(fauxToolCall("deploy", { service: "web" }), {
+			stopReason: "toolUse",
+		});
+
+	it("asks, and runs the call once an owner approves", async () => {
+		const { faux, adapter } = await setup();
+		faux.setResponses([callDeploy(), fauxAssistantMessage("Deployed web.")]);
+		await adapter.say(ROUTE, "deploy web");
+		await adapter.waitFor(
+			'Tern wants to run deploy {"service":"web"}. Approve?',
+		);
+		expect(deployed).toEqual([]);
+		const [prompt] = adapter.prompts.keys();
+		await adapter.choose(ROUTE, prompt as string, "yes");
+		await adapter.waitFor("Deployed web.");
+		expect(deployed).toEqual([{ service: "web" }]);
+	});
+
+	it("blocks the call when denied, and tells the model who denied it", async () => {
+		const { faux, adapter } = await setup();
+		let result = "";
+		faux.setResponses([
+			callDeploy(),
+			(context) => {
+				const tool = (
+					context as {
+						messages: { role: string; content: { text?: string }[] }[];
+					}
+				).messages.find((m) => m.role === "toolResult");
+				result = tool?.content.map((c) => c.text ?? "").join("") ?? "";
+				return fauxAssistantMessage("Not deployed.");
+			},
+		]);
+		await adapter.say(ROUTE, "deploy web");
+		await adapter.waitFor("Approve?");
+		await adapter.choose(ROUTE, [...adapter.prompts.keys()][0] as string, "no");
+		await adapter.waitFor("Not deployed.");
+		expect(deployed).toEqual([]);
+		expect(result).toContain("Denied by owner.");
+	});
+
+	it("ignores an answer from someone who is not an owner", async () => {
+		const { faux, adapter } = await setup();
+		faux.setResponses([callDeploy(), fauxAssistantMessage("Deployed.")]);
+		await adapter.say(ROUTE, "deploy web");
+		await adapter.waitFor("Approve?");
+		const prompt = [...adapter.prompts.keys()][0] as string;
+		await adapter.choose(ROUTE, prompt, "yes", {
+			id: "stranger",
+			owner: false,
+		});
+		await adapter.waitFor("Only an owner can answer approval requests.");
+		expect(deployed).toEqual([]);
+		await adapter.choose(ROUTE, prompt, "yes");
+		await adapter.waitFor("Deployed.");
+	});
+
+	it("blocks the call when nobody answers in time (fail closed)", async () => {
+		const { faux, adapter } = await setup({ expiryMs: 100 });
+		let result = "";
+		faux.setResponses([
+			callDeploy(),
+			(context) => {
+				const tool = (
+					context as {
+						messages: { role: string; content: { text?: string }[] }[];
+					}
+				).messages.find((m) => m.role === "toolResult");
+				result = tool?.content.map((c) => c.text ?? "").join("") ?? "";
+				return fauxAssistantMessage("Timed out.");
+			},
+		]);
+		await adapter.say(ROUTE, "deploy web");
+		await adapter.waitFor("Timed out.");
+		expect(deployed).toEqual([]);
+		expect(result).toContain("No approval arrived in time");
+	});
+
+	it("asks again after a restart, and the answer still reaches the waiting call", async () => {
+		const first = await setup();
+		first.faux.setResponses([callDeploy()]);
+		await first.adapter.say(ROUTE, "deploy web");
+		await first.adapter.waitFor("Approve?");
+		await first.close();
+
+		const second = await setup({ file: first.file });
+		second.faux.setResponses([fauxAssistantMessage("Deployed after restart.")]);
+		await second.adapter.waitFor("Approve?");
+		await second.adapter.choose(
+			ROUTE,
+			[...second.adapter.prompts.keys()][0] as string,
+			"yes",
+		);
+		await second.adapter.waitFor("Deployed after restart.");
+		expect(deployed).toEqual([{ service: "web" }]);
 	});
 });

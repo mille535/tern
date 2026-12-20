@@ -119,7 +119,7 @@ Each feature ships as a pi durable extension and has numbered requirements so is
 - **CHAT-5** Must provide slash commands: `/new`, `/stop`, `/profile`, `/model`, `/cron`, `/tasks`, `/memory`, `/skills`, `/usage`, `/status`.
 - **CHAT-6** Must render approval requests as buttons (Approve, Deny) that deliver a durable signal, so an approval survives a restart.
 - **CHAT-7** Must sit behind a `ChatAdapter` interface (receive, send, edit, attach, buttons) so Slack, Matrix or Telegram can be added later.
-- **CHAT-8** Should offer a local CLI chat for development and admin, using the same adapter interface. `tern chat --profile <name>` runs Tern in-process under the data-dir lock, on route `cli:<profile>`. Messages to a busy conversation queue as follow-ups, `/steer <text>` steers, `/stop` aborts the run and `/new` binds the route to a fresh conversation.
+- **CHAT-8** Should offer a local CLI chat for development and admin, using the same adapter interface. `tern chat --profile <name>` runs Tern in-process under the data-dir lock, on route `cli:<profile>`; the person at the terminal is an owner and approves as `cli`. Messages to a busy conversation queue as follow-ups, `/steer <text>` steers, `/stop` aborts the run and `/new` binds the route to a fresh conversation.
 
 ### Agent profiles
 
@@ -279,7 +279,7 @@ The agent holds the secrets and the state; confined tool processes in the same c
 - **Conversations**: one per chat route (DM, thread, or user in a shared channel), one per cron fire, one per subagent. Each stores its profile binding in a `tern.binding` document.
 - **Session documents**: `tern.cron` (job registry), `tern.tasks` (index of open tasks across conversations), `tern.memory` (core memory per profile and user), `tern.routes` (chat route to conversation index).
 - **Tasks**: `tern.cron-job` (one long-lived task per job), `tern.deliver` (retrying outbound delivery), `tern.extract-memory` (boundary extraction), `tern.task-worker` (subagent runs on handed-off task steps), plus pi durable’s built-in generation, tool and compaction tasks.
-- **Signals**: `tern.approval` (button press), `tern.cancel` (stop from chat).
+- **Signals**: `tern.approval` (button press or CLI answer: `{ allow, by }`, keyed by a SHA-256 digest of the tool name and exact arguments; no answer by `approvals.chatExpiryMinutes` blocks the call), `tern.cancel` (stop from chat).
 - **One owner**: the agent opens `<dataDir>/tern.db` only after taking an exclusive SQLite lock on `<dataDir>/tern.lock`. A second process on the same data directory exits with an error; the kernel drops the lock when its owner dies, so a crash never leaves it stale.
 - **Shutdown**: SIGTERM or SIGINT turns `/readyz` to 503, stores pending commits and releases the lock before exit 0. A second signal exits at once (130); a durable store failure exits 1. Work left unfinished resumes on the next start.
 - **Side tables**: the FTS5 transcript index and the audit log live in the same SQLite file under a `k_` prefix, written by an `observeCommits()` follower so they never block a commit.

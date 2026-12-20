@@ -35,7 +35,9 @@ export default defineConfig({
 		coverage: {
 			provider: "v8",
 			include: ["src/**/*.ts"],
-			thresholds: { lines: 70 },
+			// 70% of src/ lines; 90% for policy (AGENTS.md section 14). Redaction, the SSRF
+			// guard and memory scanning join this list when they land.
+			thresholds: { lines: 70, "src/core/config/policy.ts": { lines: 90 } },
 		},
 	},
 });

@@ -455,6 +455,8 @@ Tests grow with the code: a PR that changes behaviour adds or updates tests in t
 | Image build | Every PR (no push) | Multi-arch `linux/amd64` and `linux/arm64` with Buildx |
 | Release | Merge of a release-please PR | Tag, GitHub release, npm publish (optional), push images to GHCR, SBOM (Syft), cosign keyless signature, SLSA provenance attestation |
 
+The stages above run in `.github/workflows/ci.yml` (jobs `lint`, `typecheck`, `test`, `durability`, `sandbox`) and `security.yml` (`CodeQL`, `dependency-review`, `gitleaks`, `scorecard`) on GitHub-hosted Ubuntu runners. Their kernels have Landlock ABI 8, so the sandbox job covers the below-ABI-10 path; changes to the sandbox also paste a `test:sandbox` run from an ABI 10+ host. Scorecard runs on pushes to `main` and weekly, since it does not support pull requests.
+
 Workflow hygiene: actions pinned to commit SHAs, `permissions:` set per job to the minimum, no secrets exposed to PRs from forks, Renovate grouping weekly updates with pi packages pinned exactly and reviewed by hand because pi durable is experimental.
 
 ### Images

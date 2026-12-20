@@ -3,8 +3,8 @@
 # (Podman/Docker secrets) or the environment variables named in the comments.
 # Validate with: tern config check
 #
-# Environment variables override this file. Settings use TERN_<SECTION>__<KEY>
-# (camelCase split by _), for example:
+# Environment variables override scalar settings in this file (lists and maps
+# are set here only). Names are TERN_<SECTION>__<KEY> in UPPER_SNAKE case:
 #   TERN_LOGGING__LEVEL=debug            # logging.level
 #   TERN_WEB__FETCH__MAX_BYTES=1000000   # web.fetch.maxBytes
 # Each secret takes either its value or a _FILE path, never both:

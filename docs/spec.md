@@ -574,9 +574,10 @@ budget: { dailyUsd: 5, maxTurnsPerRun: 50 }
 
 ### Environment variables and secrets
 
-Every setting can also come from the environment. Precedence, highest first: environment variables, then `config/tern.yaml` and the profile files, then built-in defaults.
+Every scalar setting can also come from the environment. Precedence, highest first: environment variables, then `config/tern.yaml` and the profile files, then built-in defaults.
 
-- **Settings.** A setting maps to `TERN_<SECTION>__<KEY>`: upper case, `__` between levels, and camelCase keys split by `_` (`logging.level` is `TERN_LOGGING__LEVEL`, `web.fetch.maxBytes` is `TERN_WEB__FETCH__MAX_BYTES`). Values are validated with the same schema as the file, so a bad value fails start-up like a bad file entry.
+- **Settings.** A scalar setting (string, number or boolean) maps to `TERN_<SECTION>__<KEY>`: `__` between levels, camelCase keys written in UPPER_SNAKE case, and `-` written as `_` (`logging.level` is `TERN_LOGGING__LEVEL`, `web.fetch.maxBytes` is `TERN_WEB__FETCH__MAX_BYTES`). Values are validated with the same schema as the file, so a bad value fails start-up like a bad file entry.
+- **Lists and maps.** Lists and maps (for example `discord.ownerIds`, channel bindings, `providers`, `sandbox.runners`) are set only in `tern.yaml` in v1. An environment variable that names one, or any part inside one, is a start-up error.
 - **Secrets.** Each secret has a flat name. Set the value directly, or set the `_FILE` form to a path holding it; a `*File` key in `tern.yaml` does the same.
 
 | Secret | Value variable | File variable | Config key |
@@ -588,7 +589,7 @@ Every setting can also come from the environment. Precedence, highest first: env
 
 `<PROVIDER>`, `<BACKEND>` and `<NAME>` are the configured name in upper case, with `-` written as `_`.
 
-- **Conflicts.** Setting both a secret’s value variable and its `_FILE` variable is a start-up error. An environment variable overrides a `*File` key in `tern.yaml`.
+- **Conflicts.** Setting both a secret’s value variable and its `_FILE` variable is a start-up error. So is a configuration in which two secrets get the same flat name (for example a provider and a search backend both named `brave`); the error names both config keys. An environment variable overrides a `*File` key in `tern.yaml`.
 - **Inline secrets.** A secret value written in `tern.yaml` or a profile file is rejected.
 - **Never shown.** Secret values never appear in prompts, tool results, logs, errors, `tern config check` output or Discord messages. `tern config check` reports only where each secret came from (variable or file path).
 - **Never inherited.** Tool processes start with an allowlisted environment (SBX-3), and tests prove a confined tool sees no secret variable and cannot read the agent’s `/proc/<pid>/environ`.

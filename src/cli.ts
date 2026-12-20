@@ -16,6 +16,7 @@ import {
 import { compilePolicy } from "./core/config/policy.js";
 import { buildModels } from "./core/models.js";
 import { startTern } from "./core/start.js";
+import { approvalsExtension } from "./extensions/approvals/index.js";
 
 export interface Io {
 	readonly stdin: Readable;
@@ -155,6 +156,13 @@ async function chat(
 		configPath,
 		env: io.env,
 		write: io.stderr,
+		extensions: [
+			// No tool needs approval until tools and their profile rules land (M1).
+			approvalsExtension({
+				needsApproval: () => false,
+				expiryMs: config.main.approvals.chatExpiryMinutes * 60_000,
+			}),
+		],
 	});
 	const route = `cli:${profile}`;
 	const adapter = cliAdapter({ route, input: io.stdin, write: io.stdout });

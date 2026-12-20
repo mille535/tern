@@ -63,7 +63,7 @@ node dist/bin/tern.js chat --config config/tern.yaml --profile assistant
 they are written. A message sent while Tern is still answering is answered next, `/steer
 <text>` changes the current answer, `/stop` stops it and `/new` starts a fresh
 conversation. The conversation survives restarts, and an answer cut off by a crash
-finishes when `tern chat` starts again.
+finishes when `tern chat` starts again. Approval requests appear as a yes/no question.
 Like `tern start` it takes the data directory lock, so it cannot run beside a running
 `tern start` on the same data directory; use a separate config for that.
 

@@ -1,7 +1,8 @@
 // Connects a ChatAdapter to durable conversations: one conversation per route
 // (`tern.routes`), set up from the route's profile; user messages queue as
 // follow-ups (CHAT-3), answers stream into one message that is edited as it
-// grows. After a crash pi durable retries the cut-off request, and the
+// grows, approval requests become questions whose answers are `tern.approval`
+// signals. After a crash pi durable retries the cut-off request, and the
 // reopened watch shows the rest of the answer.
 import {
 	type Conversation,
@@ -17,6 +18,7 @@ import {
 import type { Profile } from "../core/config/index.js";
 import { CONTEXT } from "../core/durable.js";
 import type { Logger } from "../core/log.js";
+import { Approval } from "../extensions/approvals/index.js";
 import type { ChatAdapter, ChatEvent } from "./adapter.js";
 
 type RoutesState = {
@@ -65,6 +67,24 @@ function textOf(message: Message | undefined): string {
 		.join("");
 }
 
+/** The arguments of tool call `callId`, from the assistant entries in view. */
+function callArguments(view: ConversationView, callId: string): unknown {
+	for (const entry of view.entries) {
+		const message = entry.model?.[0] as Message | undefined;
+		if (entry.kind !== "pi.assistant" || !Array.isArray(message?.content))
+			continue;
+		for (const block of message.content as {
+			type?: string;
+			id?: string;
+			arguments?: unknown;
+		}[]) {
+			if (block.type === "toolCall" && block.id === callId)
+				return block.arguments;
+		}
+	}
+	return undefined;
+}
+
 class Route {
 	conversation!: Conversation;
 	private stopWatch: (() => Promise<unknown>) | undefined;
@@ -72,7 +92,10 @@ class Route {
 	private streamed = ""; // its text so far
 	private seen = 0; // newest entry id rendered
 	private lastFailure: TaskId | undefined;
+	private readonly asked = new Set<TaskId>(); // tool tasks already asked about
+	readonly prompts = new Map<string, { taskId: TaskId; key: string }>();
 	private rendering = Promise.resolve();
+	private recheck: NodeJS.Timeout | undefined;
 
 	constructor(
 		readonly id: string,
@@ -85,6 +108,8 @@ class Route {
 		this.conversation = conversation;
 		this.live = undefined;
 		this.streamed = "";
+		this.asked.clear();
+		this.prompts.clear();
 		const watch = await conversation.watch(CONTEXT);
 		this.seen = watch.value.entries.at(-1)?.id ?? 0;
 		this.lastFailure = this.liveOf(watch.value).runFailure?.taskId;
@@ -96,6 +121,8 @@ class Route {
 	}
 
 	async unbind(): Promise<void> {
+		clearTimeout(this.recheck);
+		this.recheck = undefined;
 		await this.stopWatch?.();
 		this.stopWatch = undefined;
 		await this.rendering;
@@ -117,6 +144,14 @@ class Route {
 			);
 	}
 
+	private recheckSoon(view: ConversationView): void {
+		if (this.recheck !== undefined || this.stopWatch === undefined) return;
+		this.recheck = setTimeout(() => {
+			this.recheck = undefined;
+			this.queue(view);
+		}, 100);
+	}
+
 	private async show(text: string): Promise<void> {
 		const { adapter } = this.options;
 		if (this.live === undefined) this.live = await adapter.send(this.id, text);
@@ -126,7 +161,7 @@ class Route {
 	}
 
 	private async render(view: ConversationView): Promise<void> {
-		const { adapter } = this.options;
+		const { adapter, harness } = this.options;
 		for (const entry of view.entries) {
 			if (entry.id <= this.seen) continue;
 			this.seen = entry.id;
@@ -142,6 +177,36 @@ class Route {
 		const live = this.liveOf(view);
 		const partial = textOf(live.generation?.message as Message | undefined);
 		if (partial !== "") await this.show(partial);
+
+		for (const slot of live.tools ?? []) {
+			if (
+				slot.status !== "sleeping" ||
+				slot.taskId === undefined ||
+				this.asked.has(slot.taskId)
+			)
+				continue;
+			const task = await harness.getTask(slot.taskId, CONTEXT);
+			const state = task?.state;
+			const wait =
+				state?.status === "sleeping"
+					? state.signals?.find((s) => s.signal === Approval.name)
+					: undefined;
+			if (state?.status !== "sleeping") {
+				// On reopen a parked gate runs again before it sleeps; going back to
+				// sleep changes nothing in the view, so look again shortly.
+				this.recheckSoon(view);
+				continue;
+			}
+			if (wait === undefined) continue;
+			this.asked.add(slot.taskId);
+			const args = JSON.stringify(callArguments(view, slot.callId) ?? {});
+			const prompt = await adapter.ask(
+				this.id,
+				`Tern wants to run ${slot.name} ${args}. Approve?`,
+				["yes", "no"],
+			);
+			this.prompts.set(prompt, { taskId: slot.taskId, key: wait.key });
+		}
 
 		const failure = live.runFailure;
 		if (failure !== undefined && failure.taskId !== this.lastFailure) {
@@ -243,8 +308,32 @@ export function startChat(options: ChatOptions): Chat {
 	const onEvent = async (event: ChatEvent) => {
 		const route = routes.get(event.route);
 		if (route === undefined) return;
-		if (event.kind === "message") await onMessage(route, event.text);
-		// Choice events answer approval requests; nothing asks one yet.
+		if (event.kind === "message") {
+			await onMessage(route, event.text);
+			return;
+		}
+		const prompt = route.prompts.get(event.prompt);
+		if (prompt === undefined) return;
+		if (!event.sender.owner) {
+			await adapter.send(
+				route.id,
+				"Only an owner can answer approval requests.",
+			);
+			return;
+		}
+		route.prompts.delete(event.prompt);
+		const result = await harness.signal(
+			prompt.taskId,
+			Approval,
+			prompt.key,
+			{ allow: event.choice === "yes", by: event.sender.id },
+			CONTEXT,
+		);
+		if (result !== "delivered")
+			await adapter.send(
+				route.id,
+				`The approval request is no longer open (${result}).`,
+			);
 	};
 	const started = adapter.start(async (event) => {
 		try {

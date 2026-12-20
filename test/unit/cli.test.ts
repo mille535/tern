@@ -1,19 +1,22 @@
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
+import { lockDataDir } from "../../src/core/lock.js";
 import {
 	configDir,
 	MINIMAL_MAIN,
 	MINIMAL_PROFILE,
 } from "./core/config/helpers.js";
+import { ternConfig } from "./core/start-helpers.js";
 
 const example = join(import.meta.dirname, "../../config/tern.example.yaml");
 const SECRET = "sentinel-cli-secret-5e8d";
 
-function run(argv: string[], env: NodeJS.ProcessEnv) {
+async function run(argv: string[], env: NodeJS.ProcessEnv) {
 	let stdout = "";
 	let stderr = "";
-	const code = runCli(argv, {
+	const code = await runCli(argv, {
 		stdout: (t) => {
 			stdout += t;
 		},
@@ -21,14 +24,16 @@ function run(argv: string[], env: NodeJS.ProcessEnv) {
 			stderr += t;
 		},
 		env,
+		onSignal: () => {},
+		exit: () => {},
 	});
 	return { code, stdout, stderr };
 }
 
 describe("tern config check", () => {
-	it("prints models, policy and secret sources for the examples, never values", () => {
+	it("prints models, policy and secret sources for the examples, never values", async () => {
 		const dir = configDir({ token: SECRET });
-		const { code, stdout, stderr } = run(
+		const { code, stdout, stderr } = await run(
 			["config", "check", "--config", example],
 			{
 				TERN_INSTANCE__PROFILES_DIR: "profiles",
@@ -57,13 +62,13 @@ describe("tern config check", () => {
 		expect(stdout).not.toContain(SECRET);
 	});
 
-	it("shows fallbacks, a file key source and a profile without tools", () => {
+	it("shows fallbacks, a file key source and a profile without tools", async () => {
 		const dir = configDir({
 			"tern.yaml": `${MINIMAL_MAIN.replace("type: openrouter", "type: openrouter\n    apiKeyFile: key")}`,
 			key: SECRET,
 			"profiles/assistant.yaml": `${MINIMAL_PROFILE}  fallbacks: [openrouter/fixed/model]\n`,
 		});
-		const { code, stdout } = run(
+		const { code, stdout } = await run(
 			["config", "check", "--config", join(dir, "tern.yaml")],
 			{},
 		);
@@ -76,12 +81,12 @@ describe("tern config check", () => {
 		expect(stdout).not.toContain(SECRET);
 	});
 
-	it("exits 1 with every problem on an invalid config, never echoing secrets", () => {
+	it("exits 1 with every problem on an invalid config, never echoing secrets", async () => {
 		const dir = configDir({
 			"tern.yaml": MINIMAL_MAIN.replace("profile: assistant", "profile: ghost"),
 			"profiles/assistant.yaml": MINIMAL_PROFILE,
 		});
-		const { code, stdout, stderr } = run(
+		const { code, stdout, stderr } = await run(
 			["config", "check", "--config", join(dir, "tern.yaml")],
 			{
 				TERN_OPENROUTER_API_KEY: SECRET,
@@ -107,10 +112,102 @@ describe("tern config check", () => {
 		[["config"]],
 		[["config", "check", "extra"]],
 		[["status"]],
+		[["start", "now"]],
 		[["config", "check", "--nope"]],
-	])("prints usage and exits 2 for %j", (argv) => {
-		const { code, stderr } = run(argv, {});
+	])("prints usage and exits 2 for %j", async (argv) => {
+		const { code, stderr } = await run(argv, {});
 		expect(code).toBe(2);
-		expect(stderr).toBe("Usage: tern config check [--config <path>]\n");
+		expect(stderr).toBe(
+			"Usage: tern start [--config <path>]\n       tern config check [--config <path>]\n",
+		);
+	});
+});
+
+describe("tern start", () => {
+	function startCli(argv: string[], env: NodeJS.ProcessEnv) {
+		let stdout = "";
+		let stderr = "";
+		const handlers: (() => void)[] = [];
+		const exits: number[] = [];
+		const code = runCli(argv, {
+			stdout: (t) => {
+				stdout += t;
+			},
+			stderr: (t) => {
+				stderr += t;
+			},
+			env,
+			onSignal: (handler) => handlers.push(handler),
+			exit: (c) => exits.push(c),
+		});
+		const signal = () => {
+			for (const handler of handlers) handler();
+		};
+		const started = async () => {
+			for (let i = 0; i < 200 && !stdout.includes('"msg":"started"'); i++) {
+				await new Promise((r) => setTimeout(r, 10));
+			}
+		};
+		return {
+			code,
+			signal,
+			started,
+			exits,
+			out: () => stdout,
+			err: () => stderr,
+		};
+	}
+
+	it("runs until a signal, then shuts down cleanly and exits 0", async () => {
+		const config = await ternConfig();
+		const cli = startCli(["start", "--config", config.configPath], config.env);
+		await cli.started();
+		cli.signal();
+		expect(await cli.code).toBe(0);
+		expect(cli.exits).toEqual([]);
+		expect(cli.err()).toBe("");
+		const msgs = cli
+			.out()
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l).msg);
+		expect(msgs).toEqual(["started", "stopping", "stopped"]);
+	});
+
+	it("exits 130 at once on a second signal", async () => {
+		const config = await ternConfig();
+		const cli = startCli(["start", "--config", config.configPath], config.env);
+		await cli.started();
+		cli.signal();
+		cli.signal();
+		expect(cli.exits).toEqual([130]);
+		expect(await cli.code).toBe(0);
+		expect(cli.out()).toContain(
+			'"msg":"second signal; exiting without a clean shutdown"',
+		);
+	});
+
+	it("exits 1 when another process holds the data dir", async () => {
+		const config = await ternConfig();
+		mkdirSync(config.dataDir);
+		const lock = lockDataDir(config.dataDir);
+		try {
+			const cli = startCli(
+				["start", "--config", config.configPath],
+				config.env,
+			);
+			expect(await cli.code).toBe(1);
+			expect(cli.out()).toContain("another Tern process holds");
+		} finally {
+			lock.release();
+		}
+	});
+
+	it("exits 1 with every problem on an invalid config", async () => {
+		const config = await ternConfig();
+		const cli = startCli(["start", "--config", config.configPath], {});
+		expect(await cli.code).toBe(1);
+		expect(cli.err()).toContain("Invalid configuration:\n");
+		expect(cli.out()).toBe("");
 	});
 });

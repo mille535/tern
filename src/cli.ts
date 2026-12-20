@@ -1,6 +1,6 @@
-// The `tern` command line. For now: `tern config check`, which validates the
-// configuration and prints what it resolves to, with secret sources but never
-// secret values.
+// The `tern` command line: `tern start` runs the agent; `tern config check`
+// validates the configuration and prints what it resolves to, with secret
+// sources but never secret values.
 import { parseArgs } from "node:util";
 import {
 	ConfigError,
@@ -10,14 +10,20 @@ import {
 	type SecretSource,
 } from "./core/config/index.js";
 import { compilePolicy } from "./core/config/policy.js";
+import { startTern } from "./core/start.js";
 
 export interface Io {
 	readonly stdout: (text: string) => void;
 	readonly stderr: (text: string) => void;
 	readonly env: NodeJS.ProcessEnv;
+	/** Calls the handler on SIGTERM or SIGINT. */
+	readonly onSignal: (handler: () => void) => void;
+	/** Exits the process at once (a second signal during shutdown). */
+	readonly exit: (code: number) => void;
 }
 
-const USAGE = "Usage: tern config check [--config <path>]\n";
+const USAGE =
+	"Usage: tern start [--config <path>]\n       tern config check [--config <path>]\n";
 
 function describeSource(source: SecretSource): string {
 	return source.kind === "env"
@@ -66,8 +72,8 @@ export function formatCheck(config: LoadedConfig, configPath: string): string {
 	return `${lines.join("\n")}\n`;
 }
 
-/** Runs the command line; returns the exit code. */
-export function runCli(argv: readonly string[], io: Io): number {
+/** Runs the command line; resolves to the exit code. */
+export async function runCli(argv: readonly string[], io: Io): Promise<number> {
 	let parsed: ReturnType<typeof parse>;
 	try {
 		parsed = parse(argv);
@@ -75,24 +81,40 @@ export function runCli(argv: readonly string[], io: Io): number {
 		io.stderr(USAGE);
 		return 2;
 	}
-	const [command, sub] = parsed.positionals;
-	if (
-		command !== "config" ||
-		sub !== "check" ||
-		parsed.positionals.length !== 2
-	) {
+	const command = parsed.positionals.join(" ");
+	if (command !== "start" && command !== "config check") {
 		io.stderr(USAGE);
 		return 2;
 	}
 	const configPath = parsed.values.config;
 	try {
-		io.stdout(formatCheck(loadConfig(configPath, io.env), configPath));
-		return 0;
+		if (command === "config check") {
+			io.stdout(formatCheck(loadConfig(configPath, io.env), configPath));
+			return 0;
+		}
+		return await start(configPath, io);
 	} catch (error) {
-		if (!(error instanceof ConfigError)) throw error;
-		io.stderr(`${error.message}\n`);
-		return 1;
+		if (error instanceof ConfigError) {
+			io.stderr(`${error.message}\n`);
+			return 1;
+		}
+		if (command === "start") return 1; // startTern logged it
+		throw error;
 	}
+}
+
+async function start(configPath: string, io: Io): Promise<number> {
+	const tern = await startTern({ configPath, env: io.env, write: io.stdout });
+	let signals = 0;
+	io.onSignal(() => {
+		signals += 1;
+		if (signals === 1) void tern.stop();
+		else {
+			tern.log.warn("second signal; exiting without a clean shutdown");
+			io.exit(130);
+		}
+	});
+	return tern.done;
 }
 
 function parse(argv: readonly string[]) {

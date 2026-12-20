@@ -17,6 +17,7 @@ instance:
   dataDir: /data                # SQLite state, FTS5 index, audit log
   workspacesDir: /workspaces    # one subdirectory per profile
   profilesDir: /config/profiles
+  healthPort: 8090              # /healthz and /readyz, on 127.0.0.1 only
 
 discord:
   tokenFile: /run/secrets/discord_token          # or TERN_DISCORD_TOKEN(_FILE)

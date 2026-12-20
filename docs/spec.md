@@ -280,6 +280,8 @@ The agent holds the secrets and the state; confined tool processes in the same c
 - **Session documents**: `tern.cron` (job registry), `tern.tasks` (index of open tasks across conversations), `tern.memory` (core memory per profile and user), `tern.routes` (chat route to conversation index).
 - **Tasks**: `tern.cron-job` (one long-lived task per job), `tern.deliver` (retrying outbound delivery), `tern.extract-memory` (boundary extraction), `tern.task-worker` (subagent runs on handed-off task steps), plus pi durable’s built-in generation, tool and compaction tasks.
 - **Signals**: `tern.approval` (button press), `tern.cancel` (stop from chat).
+- **One owner**: the agent opens `<dataDir>/tern.db` only after taking an exclusive SQLite lock on `<dataDir>/tern.lock`. A second process on the same data directory exits with an error; the kernel drops the lock when its owner dies, so a crash never leaves it stale.
+- **Shutdown**: SIGTERM or SIGINT turns `/readyz` to 503, stores pending commits and releases the lock before exit 0. A second signal exits at once (130); a durable store failure exits 1. Work left unfinished resumes on the next start.
 - **Side tables**: the FTS5 transcript index and the audit log live in the same SQLite file under a `k_` prefix, written by an `observeCommits()` follower so they never block a commit.
 
 ### Message flow
@@ -521,7 +523,7 @@ Profiles shipped in the repository use the model references `default` and `defau
 
 | Section | Holds | Notes |
 | --- | --- | --- |
-| `instance` | Name, default time zone, data, workspace and profile directories |  |
+| `instance` | Name, default time zone, data, workspace and profile directories, health port | `/healthz` and `/readyz` listen on 127.0.0.1 only |
 | `discord` | Token file, owner IDs, allowed user IDs, DM and channel-to-profile bindings, session rules | IDs are numeric strings; owners are the only approvers |
 | `providers` | Named providers: type, base URL, key file, model list with context window | Model references are `<provider>/<model id>` |
 | `defaults` | Default profile, model and side model |  |

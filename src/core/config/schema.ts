@@ -42,6 +42,7 @@ export const MainConfigSchema = obj({
 		dataDir: text,
 		workspacesDir: text,
 		profilesDir: text,
+		healthPort: port,
 	}),
 	discord: opt(
 		obj({

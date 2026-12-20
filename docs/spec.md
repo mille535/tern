@@ -513,7 +513,7 @@ By default only the `tern` service runs. Tool processes share the agent’s netw
 
 ## Configuration
 
-Tern reads one main file, `config/tern.yaml`, and one file per profile in `config/profiles/`. Both are validated at start-up and by `tern config check`; an unknown key, a missing required key or a secret written inline is an error. Full annotated examples ship in the repository as `config/tern.example.yaml`, `config/profiles/assistant.yaml` and `config/profiles/researcher.yaml`.
+Tern reads one main file, `config/tern.yaml`, and one file per profile in `config/profiles/`. Both are validated at start-up and by `tern config check`; an unknown key, a missing required key or a secret written inline is an error, and every problem is reported at once. Each profile’s `name` must match its file name (`assistant.yaml` holds `name: assistant`), and relative paths resolve against the main file’s directory. Full annotated examples ship in the repository as `config/tern.example.yaml`, `config/profiles/assistant.yaml` and `config/profiles/researcher.yaml`.
 
 Profiles shipped in the repository use the model references `default` and `default-side`, which resolve to `defaults.model` and `defaults.sideModel`, so one profile set works with OpenRouter or a local server. The example main file uses OpenRouter’s Auto Router (`openrouter/openrouter/auto`; the provider name comes first, and the model ID can itself contain a slash). Operators who want steady prompt caching pin a fixed model instead. A local server is one commented block away.
 
@@ -590,6 +590,7 @@ Every scalar setting can also come from the environment. Precedence, highest fir
 `<PROVIDER>`, `<BACKEND>` and `<NAME>` are the configured name in upper case, with `-` written as `_`.
 
 - **Conflicts.** Setting both a secret’s value variable and its `_FILE` variable is a start-up error. So is a configuration in which two secrets get the same flat name (for example a provider and a search backend both named `brave`); the error names both config keys. An environment variable overrides a `*File` key in `tern.yaml`.
+- **Unknown variables.** A `TERN_` variable that is neither a setting nor the name of a configured secret is a start-up error, like an unknown key in a file.
 - **Inline secrets.** A secret value written in `tern.yaml` or a profile file is rejected.
 - **Never shown.** Secret values never appear in prompts, tool results, logs, errors, `tern config check` output or Discord messages. `tern config check` reports only where each secret came from (variable or file path).
 - **Never inherited.** Tool processes start with an allowlisted environment (SBX-3), and tests prove a confined tool sees no secret variable and cannot read the agent’s `/proc/<pid>/environ`.

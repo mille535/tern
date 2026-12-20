@@ -1,9 +1,8 @@
 # spike: Landlock tool sandbox in rootless Podman
 Labels: M0, spike, security
 
-Prove the default one-container design before anything builds on it. Target host:
-Fedora 44 (mindflayer) with SELinux enforcing; `/sys/kernel/security/lsm` already
-lists `landlock`.
+Prove the default one-container design before anything builds on it, on the agent's
+development VM (Fedora, SELinux enforcing, rootless Podman).
 
 **Spec:** Execution tiers, SBX-1 to SBX-4, Security model. **Depends on:** #1.
 

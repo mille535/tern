@@ -121,13 +121,16 @@ resolves the doubt, or when Kirk has already answered the question.
 - OpenRouter is the reference cloud provider and a local OpenAI-compatible server is the
   reference local provider (MODEL-7). Both must keep working end to end.
 - Everything committed is generic: no personal hostnames, IP addresses, Discord IDs, keys
-  or model servers. Personal settings live in `config/tern.yaml`, which is gitignored.
+  or model servers, and no mention of Kirk's own machines or network in code, docs, issues
+  or PRs. Personal settings live in `config/tern.yaml`, which is gitignored.
 - Shipped profiles reference `default` and `default-side`, never a specific provider.
 
 ## 11. Your environment
 
 - You work in a dedicated VM (Fedora with rootless Podman). Install what you need there;
   nothing you do should require changes on Kirk's own machines.
+- All development and testing, sandbox tests included, run on this VM; it is the only
+  host the project's docs and tests assume.
 - GitHub access in this VM is the machine account `mille535-agent`, a Write collaborator on
   `mille535/tern` only. Never merge or approve PRs, push to `main`, or change repository
   settings, rules or secrets; Kirk reviews and merges. Use only the credentials already set

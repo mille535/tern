@@ -81,6 +81,7 @@ sandbox:
     fileSizeMb: 512
   network:
     allowTcpPorts: [53, 80, 443]                 # Landlock port rules, kernel 6.7+
+    allowUdpPorts: [53]                          # DNS; Landlock UDP rules, kernel 7.2+ (ABI 10)
   runners: []
   # runners:
   #   - name: isolated

@@ -14,7 +14,17 @@ const layers = [
 export default defineConfig({
 	test: {
 		projects: layers.map((name) => ({
-			test: { name, include: [`test/${name}/**/*.test.ts`] },
+			test: {
+				name,
+				include: [`test/${name}/**/*.test.ts`],
+				...(name === "sandbox"
+					? {
+							globalSetup: ["test/sandbox/global-setup.ts"],
+							hookTimeout: 600_000,
+							testTimeout: 120_000,
+						}
+					: {}),
+			},
 		})),
 		coverage: {
 			provider: "v8",

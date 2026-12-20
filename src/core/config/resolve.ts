@@ -1,4 +1,5 @@
 // Cross-references between the main file and the profiles.
+import { compilePolicy, PolicyError } from "./policy.js";
 import type { MainConfig, Profile } from "./schema.js";
 
 export interface ModelRef {
@@ -124,19 +125,11 @@ export function checkReferences(
 		if (tier.startsWith("runner:") && !runners.has(tier.slice(7))) {
 			problems.push(`${file} /sandbox/tier: no runner ${tier.slice(7)}`);
 		}
-		for (const [tool, policy] of Object.entries(profile.tools)) {
-			if (typeof policy === "string") continue;
-			for (const list of ["approve", "deny"] as const) {
-				(policy[list] ?? []).forEach((pattern, i) => {
-					try {
-						new RegExp(pattern);
-					} catch {
-						problems.push(
-							`${file} /tools/${tool}/${list}/${i}: invalid regular expression`,
-						);
-					}
-				});
-			}
+		try {
+			compilePolicy(profile.tools);
+		} catch (error) {
+			if (!(error instanceof PolicyError)) throw error;
+			problems.push(...error.problems.map((p) => `${file} ${p}`));
 		}
 	}
 	return problems;

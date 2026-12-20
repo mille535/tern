@@ -8,6 +8,9 @@
 	"engines": {
 		"node": ">=22.19"
 	},
+	"bin": {
+		"tern": "dist/bin/tern.js"
+	},
 	"scripts": {
 		"lint": "biome check",
 		"typecheck": "tsc --noEmit",

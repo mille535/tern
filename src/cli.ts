@@ -12,6 +12,7 @@ import {
 	intentsFor,
 } from "./chat/discord/gateway.js";
 import { discordAdapter, discordProfile } from "./chat/discord/index.js";
+import { redacting } from "./chat/redacting.js";
 import { type Chat, HELP, startChat } from "./chat/service.js";
 import {
 	ConfigError,
@@ -23,6 +24,7 @@ import {
 } from "./core/config/index.js";
 import { compilePolicy } from "./core/config/policy.js";
 import { buildModels } from "./core/models.js";
+import { createRedactor } from "./core/redact.js";
 import { startTern } from "./core/start.js";
 
 export interface Io {
@@ -177,6 +179,21 @@ async function start(configPath: string, io: Io): Promise<number> {
 	return tern.done;
 }
 
+/**
+ * Masks Tern's own secret values and credential patterns in everything a chat
+ * sends. A secret that cannot be read now is left to the patterns: start-up has
+ * already checked every source.
+ */
+function redactorFor(config: LoadedConfig, env: NodeJS.ProcessEnv) {
+	const values: string[] = [];
+	for (const source of config.secrets.values()) {
+		try {
+			values.push(readSecret(source, env));
+		} catch {}
+	}
+	return createRedactor(values);
+}
+
 /** Runs the chat service on Discord (CHAT-1, CHAT-2). */
 function startDiscord(
 	config: LoadedConfig,
@@ -195,10 +212,16 @@ function startDiscord(
 		),
 		log: tern.log,
 	});
-	const adapter = discordAdapter({ gateway, access: discord, log: tern.log });
+	const adapter = discordAdapter({
+		gateway,
+		access: discord,
+		log: tern.log,
+		attachAboveChars: discord.attachAboveChars,
+	});
 	const chat = startChat({
 		harness: tern.durable.harness,
-		adapter,
+		adapter: redacting(adapter, redactorFor(config, io.env)),
+		deliveries: tern.deliveries,
 		profiles: config.profiles,
 		model: (name) => {
 			const m = tern.models.profileModel(name);
@@ -236,7 +259,8 @@ async function chat(
 	const adapter = cliAdapter({ route, input: io.stdin, write: io.stdout });
 	const session = startChat({
 		harness: tern.durable.harness,
-		adapter,
+		adapter: redacting(adapter, redactorFor(config, io.env)),
+		deliveries: tern.deliveries,
 		profiles: config.profiles,
 		model: (name) => {
 			const m = tern.models.profileModel(name);

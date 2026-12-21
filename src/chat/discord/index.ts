@@ -7,10 +7,11 @@
 // `discord:channel:<id>:user:<user>` with per-user sessions in shared channels;
 // and `discord:channel:<parent>:thread:<id>`. A channel that is not free-response
 // takes only messages that mention Tern; its threads need no mention.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Logger } from "../../core/log.js";
 import type { ChatAdapter, ChatEvent } from "../adapter.js";
 import type { DiscordGateway, Inbound, Press } from "./gateway.js";
+import { DISCORD_LIMIT, splitMessage } from "./split.js";
 
 /** The `discord` config section, as far as the adapter uses it. */
 export interface DiscordAccess {
@@ -83,12 +84,23 @@ export interface DiscordOptions {
 	readonly access: DiscordAccess;
 	readonly log: Logger;
 	readonly now?: () => number;
+	/** Longer messages go as `answer.md` (`discord.attachAboveChars`). */
+	readonly attachAboveChars?: number;
 }
 
 const PREFIX = "tern";
+export const ATTACHED = "The answer is long, so it is attached.";
+
+/** Discord's nonce for part `part` of the send keyed `key`: 25 characters at most. */
+export function nonceFor(key: string, part: number): string {
+	return createHash("sha256")
+		.update(`${key}\0${part}`)
+		.digest("base64url")
+		.slice(0, 25);
+}
 
 export function discordAdapter(options: DiscordOptions): ChatAdapter {
-	const { gateway, access, log } = options;
+	const { gateway, access, log, attachAboveChars = 10_000 } = options;
 	const now = options.now ?? Date.now;
 	const owners = new Set(access.ownerIds);
 	const allowed = new Set([...access.ownerIds, ...access.allowedUserIds]);
@@ -261,20 +273,52 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 				closed: () => resolveEnded(),
 			});
 		},
-		async send(route, text) {
-			return remember(
-				route,
-				await gateway.send(await channelOf(route), {
-					content: text,
-					...reply(route),
-				}),
-			);
+		async send(route, text, options) {
+			const channel = await channelOf(route);
+			const nonce = (part: number) =>
+				options?.key === undefined
+					? {}
+					: { nonce: nonceFor(options.key, part) };
+			if (text.length > attachAboveChars) {
+				return remember(
+					route,
+					await gateway.send(channel, {
+						content: ATTACHED,
+						file: { name: "answer.md", bytes: new TextEncoder().encode(text) },
+						...reply(route),
+						...nonce(0),
+					}),
+				);
+			}
+			let id = "";
+			for (const [i, part] of splitMessage(text).entries()) {
+				id = remember(
+					route,
+					await gateway.send(channel, {
+						content: part,
+						...(i === 0 ? reply(route) : {}),
+						...nonce(i),
+					}),
+				);
+			}
+			return id;
 		},
 		async edit(route, id, text) {
 			if (!sent.get(route)?.has(id)) {
 				throw new Error(`message ${id} was not sent by Tern on ${route}`);
 			}
-			await gateway.edit(await channelOf(route), id, text);
+			// Edits are status lines; a longer one is cut rather than split.
+			const content =
+				text.length > DISCORD_LIMIT
+					? `${text.slice(0, DISCORD_LIMIT - 1)}…`
+					: text;
+			await gateway.edit(await channelOf(route), id, content);
+		},
+		async remove(route, id) {
+			if (!sent.get(route)?.delete(id)) {
+				throw new Error(`message ${id} was not sent by Tern on ${route}`);
+			}
+			await gateway.remove(await channelOf(route), id);
 		},
 		async attach(route, name, bytes) {
 			return remember(

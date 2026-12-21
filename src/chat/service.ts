@@ -12,7 +12,6 @@ import {
 	type Conversation,
 	type ConversationId,
 	type ConversationView,
-	defineDoc,
 	type Harness,
 	LiveDoc,
 	type LiveState,
@@ -23,24 +22,12 @@ import type { Profile } from "../core/config/index.js";
 import { CONTEXT } from "../core/durable.js";
 import type { Logger } from "../core/log.js";
 import { Approval } from "../extensions/approvals/index.js";
+import type { Deliverer, Deliveries } from "../extensions/deliver/index.js";
 import { Binding } from "../extensions/policy/index.js";
 import type { ChatAdapter, ChatEvent } from "./adapter.js";
+import { RoutesDoc } from "./routes.js";
 
-type RoutesState = {
-	/** `lastAt`: the time of the route's latest message, for idle resets. */
-	routes: Record<
-		string,
-		{ conversation: number; profile: string; lastAt?: number }
-	>;
-};
-
-export const RoutesDoc = defineDoc<RoutesState>({
-	kind: "tern.routes",
-	version: 1,
-	scope: "session",
-	initial: () => ({ routes: {} }),
-	checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 100,
-});
+export { RoutesDoc } from "./routes.js";
 
 export const HELP =
 	"Commands: /new starts a new conversation, /stop stops the current answer, /steer <text> changes it.";
@@ -54,6 +41,8 @@ export interface ChatOptions {
 	readonly log: Logger;
 	/** The clock the durable store uses (`HarnessOptions.now`); Date.now by default. */
 	readonly now?: () => number;
+	/** Where tern.deliver tasks post answers; the chat attaches once listening. */
+	readonly deliveries?: Deliveries;
 	/** The profile of a route not open yet; undefined ignores its events. */
 	readonly profileFor?: (route: string) => string | undefined;
 	/** When a route starts afresh before its next message (discord.sessions). */
@@ -76,17 +65,27 @@ export interface Chat {
 type Message = {
 	role: string;
 	content?: unknown;
-	stopReason?: string;
 };
 
-/** The text blocks of an assistant message. */
-function textOf(message: Message | undefined): string {
-	if (!Array.isArray(message?.content)) return "";
-	return message.content
-		.flatMap((b: { type?: string; text?: string }) =>
-			b.type === "text" && typeof b.text === "string" ? [b.text] : [],
-		)
-		.join("");
+/** The status line while a run works (CHAT-4); undefined once it has ended. */
+function statusLine(live: LiveState): string | undefined {
+	if (live.run === undefined) return undefined;
+	if (live.generation?.retry !== undefined) return "Retrying…";
+	const names = (status: readonly string[]) => {
+		const found = [
+			...new Set(
+				(live.tools ?? [])
+					.filter((t) => status.includes(t.status))
+					.map((t) => `\`${t.name}\``),
+			),
+		];
+		return found.length === 0 ? undefined : found.join(", ");
+	};
+	const running = names(["pending", "running"]);
+	if (running !== undefined) return `Running ${running}…`;
+	const parked = names(["sleeping", "waiting"]);
+	if (parked !== undefined) return `Waiting to run ${parked}…`;
+	return "Thinking…";
 }
 
 /** The arguments of tool call `callId`, from the assistant entries in view. */
@@ -135,9 +134,8 @@ class Route {
 	/** The newest view, for the context reset. */
 	view: ConversationView | undefined;
 	private stopWatch: (() => Promise<unknown>) | undefined;
-	private live: string | undefined; // id of the message the current answer streams into
-	private streamed = ""; // its text so far
-	private seen = 0; // newest entry id rendered
+	private status: string | undefined; // id of the status message
+	private statusText = "";
 	private lastFailure: TaskId | undefined;
 	private readonly asked = new Set<TaskId>(); // tool tasks already asked about
 	readonly prompts = new Map<string, { taskId: TaskId; key: string }>();
@@ -152,13 +150,11 @@ class Route {
 
 	async bind(conversation: Conversation): Promise<void> {
 		await this.unbind();
+		await this.clearStatus();
 		this.conversation = conversation;
-		this.live = undefined;
-		this.streamed = "";
 		this.asked.clear();
 		this.prompts.clear();
 		const watch = await conversation.watch(CONTEXT);
-		this.seen = watch.value.entries.at(-1)?.id ?? 0;
 		this.lastFailure = this.liveOf(watch.value).runFailure?.taskId;
 		this.queue(watch.value);
 		watch.start(async (call) => {
@@ -200,31 +196,29 @@ class Route {
 		}, 100);
 	}
 
-	private async show(text: string): Promise<void> {
+	private async showStatus(text: string): Promise<void> {
 		const { adapter } = this.options;
-		if (this.live === undefined) this.live = await adapter.send(this.id, text);
-		else if (text !== this.streamed)
-			await adapter.edit(this.id, this.live, text);
-		this.streamed = text;
+		if (this.status === undefined)
+			this.status = await adapter.send(this.id, text);
+		else if (text !== this.statusText)
+			await adapter.edit(this.id, this.status, text);
+		this.statusText = text;
 	}
 
+	/** Deletes the status message: the answer, posted by tern.deliver, stands alone (#41, Q1). */
+	private async clearStatus(): Promise<void> {
+		const id = this.status;
+		this.status = undefined;
+		this.statusText = "";
+		if (id !== undefined) await this.options.adapter.remove(this.id, id);
+	}
+
+	/** The answer itself is posted by the tern.deliver task, not here. */
 	private async render(view: ConversationView): Promise<void> {
 		const { adapter, harness } = this.options;
-		for (const entry of view.entries) {
-			if (entry.id <= this.seen) continue;
-			this.seen = entry.id;
-			if (entry.kind !== "pi.assistant") continue;
-			const message = entry.model?.[0] as Message | undefined;
-			if (message?.stopReason === "error" || message?.stopReason === "aborted")
-				continue;
-			const text = textOf(message);
-			if (text !== "") await this.show(text);
-			this.live = undefined;
-			this.streamed = "";
-		}
 		const live = this.liveOf(view);
-		const partial = textOf(live.generation?.message as Message | undefined);
-		if (partial !== "") await this.show(partial);
+		const line = statusLine(live);
+		if (line !== undefined) await this.showStatus(line);
 
 		for (const slot of live.tools ?? []) {
 			if (
@@ -259,8 +253,6 @@ class Route {
 		const failure = live.runFailure;
 		if (failure !== undefined && failure.taskId !== this.lastFailure) {
 			this.lastFailure = failure.taskId;
-			this.live = undefined;
-			this.streamed = "";
 			await adapter.send(
 				this.id,
 				failure.reason === "aborted"
@@ -268,6 +260,7 @@ class Route {
 					: `Tern could not answer (${failure.reason})${failure.detail ? `: ${failure.detail}` : "."}`,
 			);
 		}
+		if (line === undefined) await this.clearStatus();
 	}
 }
 
@@ -509,6 +502,14 @@ export function startChat(options: ChatOptions): Chat {
 		if (pending.get(event.route) === next) pending.delete(event.route);
 	});
 
+	const deliverer: Deliverer = async (route, text, key) => {
+		await adapter.send(route, text, { key });
+	};
+	void started.then(
+		() => options.deliveries?.attach(deliverer),
+		() => {},
+	);
+
 	return {
 		started,
 		async open(route, profile) {
@@ -516,6 +517,7 @@ export function startChat(options: ChatOptions): Chat {
 			await open(route, profile);
 		},
 		async close() {
+			options.deliveries?.detach(deliverer);
 			await adapter.stop();
 			for (const route of routes.values()) await route.unbind();
 		},

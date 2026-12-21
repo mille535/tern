@@ -42,6 +42,7 @@ export const MAIN_DEFAULTS = {
 /** Applied only when the file has a `discord` section. */
 export const DISCORD_DEFAULTS = {
 	allowedUserIds: [],
+	attachAboveChars: 10_000,
 	dm: { enabled: false },
 	guilds: [],
 	sessions: {

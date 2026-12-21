@@ -105,10 +105,7 @@ function budgetStop(
 
 export function chainProvider(options: ChainOptions): Provider {
 	const byProfile = new Map(options.chains.map((c) => [c.profile, c]));
-	// Free models that reported a cost: paid from then on, until restart.
-	const charged = new Set<string>();
-	const paid = (m: ChainMember) =>
-		m.paid || charged.has(`${m.model.provider}/${m.model.id}`);
+	const keyOf = (m: ChainMember) => `${m.model.provider}/${m.model.id}`;
 
 	const streamSimple = (
 		model: Model<Api>,
@@ -134,15 +131,26 @@ export function chainProvider(options: ChainOptions): Provider {
 			const { apiKey: _unused, ...memberOptions } = streamOptions ?? {};
 			let last: AssistantMessage | undefined;
 			let stopped: string | undefined;
-			// Stored before pi durable commits the response (core/spend.ts).
-			const charge = async (member: ChainMember, message: AssistantMessage) => {
+			// Free models that reported a cost stay paid, across restarts (tern.spend).
+			const paid = (m: ChainMember) => m.paid || ledger.charged(keyOf(m));
+			// Every attempt, stored before pi durable commits the response (core/spend.ts).
+			const charge = async (
+				member: ChainMember,
+				message: AssistantMessage,
+				failed: boolean,
+			) => {
 				const usd = message.usage.cost.total;
-				await ledger.add(chain.profile, usd);
-				const key = `${member.model.provider}/${member.model.id}`;
-				if (usd > 0 && !paid(member)) {
-					charged.add(key);
+				const key = keyOf(member);
+				const charged = usd > 0 && !paid(member);
+				await ledger.add(chain.profile, {
+					model: key,
+					usage: message.usage,
+					failed,
+					...(charged ? { charged } : {}),
+				});
+				if (charged) {
 					options.warn(
-						`${key} is marked free but reported a cost of $${usd.toFixed(6)}; budgets now treat it as paid until Tern restarts. Remove its zero cost from the config if it is not free.`,
+						`${key} is marked free but reported a cost of $${usd.toFixed(6)}; budgets treat it as paid from now on. Remove its zero cost from the config if it is not free.`,
 					);
 				}
 			};
@@ -181,8 +189,8 @@ export function chainProvider(options: ChainOptions): Provider {
 						streaming = true;
 						for (const h of held) out.push(h);
 					}
-					if (event.type === "done") await charge(member, event.message);
-					if (event.type === "error") await charge(member, event.error);
+					if (event.type === "done") await charge(member, event.message, false);
+					if (event.type === "error") await charge(member, event.error, false);
 					out.push(event);
 				}
 				// An abort says nothing about the provider.
@@ -199,7 +207,7 @@ export function chainProvider(options: ChainOptions): Provider {
 					return;
 				}
 				if (result !== undefined) {
-					await charge(member, result);
+					await charge(member, result, true);
 					last = result;
 				}
 			}

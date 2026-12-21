@@ -66,7 +66,13 @@ export function checkReferences(
 		} else {
 			provider.models?.forEach((model, i) => {
 				const { cost } = model;
-				if (cost !== undefined && (cost.input !== 0 || cost.output !== 0)) {
+				if (
+					cost !== undefined &&
+					(cost.input !== 0 ||
+						cost.output !== 0 ||
+						(cost.cacheRead ?? 0) !== 0 ||
+						(cost.cacheWrite ?? 0) !== 0)
+				) {
 					problems.push(
 						`${where}/models/${i}/cost: ${provider.type} prices its own models; only cost: { input: 0, output: 0 } (marking a free model) is allowed`,
 					);

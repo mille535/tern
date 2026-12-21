@@ -9,7 +9,7 @@ import {
 import type { LoadedConfig } from "../core/config/index.js";
 import { CONTEXT } from "../core/durable.js";
 import type { BuiltModels } from "../core/models.js";
-import { dayOf, SpendDoc } from "../core/spend.js";
+import { dayOf, SpendDayDoc, SpendDoc } from "../core/spend.js";
 
 export interface InfoOptions {
 	readonly harness: Harness;
@@ -51,6 +51,21 @@ export function chatInfo(options: InfoOptions) {
 		};
 	};
 
+	/** Spend over the last `n` days, today included, from the day documents. */
+	const lastDays = async (n: number, profile: string) => {
+		const zone = config.main.instance.timezone;
+		const from = dayOf(now() - (n - 1) * 86_400_000, zone);
+		const spend = await harness.snapshot(SpendDoc, CONTEXT);
+		const sum = { profile: 0, total: 0 };
+		for (const day of spend?.days ?? []) {
+			if (day < from) continue;
+			const d = await harness.snapshot(SpendDayDoc, day, CONTEXT);
+			sum.total += d?.total ?? 0;
+			sum.profile += d?.profiles[profile]?.usd ?? 0;
+		}
+		return sum;
+	};
+
 	const model = async ({ profile, conversation }: On) => {
 		const p = config.profiles.get(profile);
 		if (p === undefined) return `No profile ${profile}.`;
@@ -73,8 +88,10 @@ export function chatInfo(options: InfoOptions) {
 	const usage = async ({ profile, conversation }: On) => {
 		const spent = await today(profile);
 		const day = dayOf(now(), config.main.instance.timezone);
+		const week = await lastDays(7, profile);
 		const lines = [
 			`Today (${day}): ${profile} ${usd(spent.profile)}; all profiles ${usd(spent.total)}.`,
+			`Last 7 days: ${profile} ${usd(week.profile)}; all profiles ${usd(week.total)}.`,
 		];
 		const used = await harness.snapshot(UsageDoc, conversation, CONTEXT);
 		const entries = Object.entries(used?.models ?? {});

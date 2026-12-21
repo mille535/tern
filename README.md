@@ -26,8 +26,11 @@ Providers can be OpenRouter, Anthropic, OpenAI, Google, or any OpenAI-compatible
 (local servers such as llama.cpp, Ollama and vLLM, or cloud APIs such as xAI), and a
 profile's fallbacks may mix them: Tern moves to the next model when one fails before
 answering. Daily budgets per profile and in total stop paid models and leave free local ones
-running. Give each `openai-compatible` model a `cost` so budgets can count it; Tern warns
-about any model without one. See
+running. A budget is checked before each request, so the request that crosses it still
+finishes, as can one already running in another conversation. Give each `openai-compatible`
+model a `cost` so budgets can count it (with `cacheRead` and `cacheWrite` if the provider
+bills cached tokens); Tern warns about any model without one, and a model marked free that
+reports a cost is counted as paid from then on. See
 [Providers](docs/spec.md#providers).
 
 Check a configuration without starting Tern:
@@ -69,7 +72,7 @@ what Tern is doing ("Thinking…", "Running `tool`…"), then the whole answer a
 | `/steer <text>` | Changes the current answer | anyone allowed |
 | `/model` | Shows the profile's models and which one answered last | anyone allowed |
 | `/profile [name\|default]` | Shows the profiles; with a name, switches this conversation to it | owners, to switch |
-| `/usage` | Today's spend, and this conversation's tokens and cost | owners |
+| `/usage` | Spend today and over the last 7 days, and this conversation's tokens and cost | owners |
 | `/status` | Version, uptime, sandbox, provider results and budget left | owners |
 
 In Discord they are slash commands, answered only to you; in `tern chat` type them with a `/`. The conversation survives restarts, and an answer cut off by a crash

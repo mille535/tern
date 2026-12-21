@@ -18,11 +18,11 @@ import { redacting } from "../../../../src/chat/redacting.js";
 import { HELP, startChat } from "../../../../src/chat/service.js";
 import { loadConfig, readSecret } from "../../../../src/core/config/index.js";
 import { compilePolicy } from "../../../../src/core/config/policy.js";
-import { CONTEXT, openDurable } from "../../../../src/core/durable.js";
+import { openDurable } from "../../../../src/core/durable.js";
 import { createLogger } from "../../../../src/core/log.js";
 import { buildModels } from "../../../../src/core/models.js";
 import { createRedactor } from "../../../../src/core/redact.js";
-import { dayOf, SpendDoc } from "../../../../src/core/spend.js";
+import { dayOf, openSpend } from "../../../../src/core/spend.js";
 import {
 	deliverExtension,
 	deliveries,
@@ -226,14 +226,33 @@ describe("Discord slash commands", () => {
 
 	it("/usage shows today's spend and this conversation's tokens", async () => {
 		const t = await setup();
-		await t.harness.commit(async (tx) => {
-			const doc = await tx.doc(SpendDoc);
-			doc.day = dayOf(Date.now(), t.config.main.instance.timezone);
-			doc.total = 0.5;
-			doc.profiles = { assistant: 0.25 };
-		}, CONTEXT);
-		expect(await t.run(OWNER, "usage")).toMatch(
-			/^Today \(\d{4}-\d{2}-\d{2}\): assistant \$0\.2500; all profiles \$0\.5000\.\nThis conversation: nothing used yet\.$/,
+		// Spend 3 days ago and today, through the ledger the chain uses.
+		const zone = t.config.main.instance.timezone;
+		let clock = Date.now() - 3 * 86_400_000;
+		const ledger = await openSpend(t.harness, zone, () => clock);
+		const costing = (usd: number) => ({
+			model: "openrouter/openrouter/auto",
+			failed: false,
+			usage: {
+				input: 1,
+				output: 1,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 2,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: usd },
+			},
+		});
+		await ledger.add("assistant", costing(1));
+		await ledger.add("researcher", costing(2));
+		clock = Date.now();
+		await ledger.add("assistant", costing(0.25));
+		await ledger.add("researcher", costing(0.25));
+		expect(await t.run(OWNER, "usage")).toBe(
+			[
+				`Today (${dayOf(Date.now(), zone)}): assistant $0.2500; all profiles $0.5000.`,
+				"Last 7 days: assistant $1.2500; all profiles $3.5000.",
+				"This conversation: nothing used yet.",
+			].join("\n"),
 		);
 		t.faux.setResponses([fauxAssistantMessage("Counted.")]);
 		t.fake.say({ authorId: OWNER, content: "count me" });

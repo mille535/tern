@@ -11,6 +11,10 @@ export interface MemoryAdapter extends ChatAdapter {
 	readonly messages: Map<string, string>;
 	/** Open questions by prompt id. */
 	readonly prompts: Map<string, string>;
+	/** Every send, edit and removal in order, as `send <text>`, `edit <text>`, `remove <text>`. */
+	readonly history: string[];
+	/** The key of each send that had one. */
+	readonly keys: string[];
 	say(route: string, text: string, sender?: Sender): Promise<void>;
 	choose(
 		route: string,
@@ -29,6 +33,8 @@ export const OWNER: Sender = { id: "owner", owner: true };
 export function memoryAdapter(): MemoryAdapter {
 	const messages = new Map<string, string>();
 	const prompts = new Map<string, string>();
+	const history: string[] = [];
+	const keys: string[] = [];
 	let handler: ((event: ChatEvent) => Promise<void>) | undefined;
 	let next = 0;
 	let end: () => void = () => {};
@@ -39,19 +45,30 @@ export function memoryAdapter(): MemoryAdapter {
 	return {
 		messages,
 		prompts,
+		history,
+		keys,
 		ended,
 		visible,
 		async start(h) {
 			handler = h;
 		},
-		async send(_route, text) {
+		async send(_route, text, options) {
 			const id = `m${++next}`;
 			messages.set(id, text);
+			history.push(`send ${text}`);
+			if (options?.key !== undefined) keys.push(options.key);
 			return id;
+		},
+		async remove(_route, id) {
+			const text = messages.get(id);
+			if (text === undefined) throw new Error(`no message ${id}`);
+			messages.delete(id);
+			history.push(`remove ${text}`);
 		},
 		async edit(_route, id, text) {
 			if (!messages.has(id)) throw new Error(`no message ${id}`);
 			messages.set(id, text);
+			history.push(`edit ${text}`);
 		},
 		async attach(_route, name) {
 			const id = `m${++next}`;

@@ -59,8 +59,8 @@ SIGINT shuts down without losing committed work; the next start resumes it.
 node dist/bin/tern.js chat --config config/tern.yaml --profile assistant
 ```
 
-`tern chat` runs Tern with a chat in the terminal; logs go to stderr. Answers appear as
-they are written. A message sent while Tern is still answering is answered next, `/steer
+`tern chat` runs Tern with a chat in the terminal; logs go to stderr. A status line shows
+what Tern is doing ("Thinking…", "Running `tool`…"), then the whole answer appears. A message sent while Tern is still answering is answered next, `/steer
 <text>` changes the current answer, `/stop` stops it and `/new` starts a fresh
 conversation. The conversation survives restarts, and an answer cut off by a crash
 finishes when `tern chat` starts again. Each tool call follows the profile's `tools` policy:
@@ -92,7 +92,12 @@ when Tern is mentioned; their threads need no mention. A conversation starts afr
 a notice, after `sessions.idleResetHours` without messages, once compaction no longer keeps
 its context under `sessions.resetAtContextFraction` of the model's window, or when the
 channel's profile changes. Each user may send 15 messages a minute. Approval requests appear
-as buttons that only owners can answer. If Discord rejects the login or ends the session,
+as buttons that only owners can answer. While Tern works, one status message shows what it
+is doing; it is deleted once the answer is posted. Answers over 2,000 characters are split
+into several messages, and answers over `discord.attachAboveChars` (default 10,000) are
+sent as `answer.md`. If Discord is unreachable, the answer is retried until it is accepted.
+Everything Tern sends, in Discord or the terminal, has Tern's own secrets and common
+credential formats masked as `[redacted <kind>]`. If Discord rejects the login or ends the session,
 `tern start` exits with status 1, so a restart policy reconnects it.
 
 ### Running in a container

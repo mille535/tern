@@ -15,6 +15,11 @@ export function fakeGateway() {
 	let next = 0;
 	const channels = new Map<string, Posted[]>();
 	const acks: string[] = [];
+	const nonces = new Map<string, string>();
+	/** Errors the next sends throw, in order. */
+	const failures: Error[] = [];
+	/** Text of removed messages. */
+	const removed: string[] = [];
 	const posted = (channelId: string) => channels.get(channelId) ?? [];
 	const gateway: DiscordGateway & {
 		connected: boolean;
@@ -30,7 +35,13 @@ export function fakeGateway() {
 			return `dm-${userId}`;
 		},
 		async send(channelId, message) {
+			// As Discord with enforce_nonce: a repeated nonce returns the first message.
+			const repeat =
+				message.nonce === undefined ? undefined : nonces.get(message.nonce);
+			if (repeat !== undefined) return repeat;
+			if (failures.length > 0) throw failures.shift();
 			const id = `m${++next}`;
+			if (message.nonce !== undefined) nonces.set(message.nonce, id);
 			channels.set(channelId, [...posted(channelId), { id, ...message }]);
 			return id;
 		},
@@ -39,6 +50,13 @@ export function fakeGateway() {
 			const i = list.findIndex((m) => m.id === messageId);
 			if (i < 0) throw new Error("Unknown Message");
 			list[i] = { ...list[i], id: messageId, content };
+		},
+		async remove(channelId, messageId) {
+			const list = posted(channelId);
+			const i = list.findIndex((m) => m.id === messageId);
+			if (i < 0) throw new Error("Unknown Message");
+			removed.push(list[i]?.content ?? "");
+			list.splice(i, 1);
 		},
 		async close() {
 			gateway.closed = true;
@@ -86,6 +104,8 @@ export function fakeGateway() {
 		},
 		posted,
 		acks,
+		failures,
+		removed,
 		/** Everything visible in a channel, as text. */
 		seen(channelId: string) {
 			return posted(channelId)

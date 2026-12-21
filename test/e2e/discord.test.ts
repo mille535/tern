@@ -112,6 +112,10 @@ describe("tern start on Discord", () => {
 			() => fake.seen(`dm-${OWNER}`).includes("Hello from the stub."),
 			"the answer",
 		);
+		// The status message goes once the answer is posted.
+		await t.until(() => fake.removed.length > 0, "the status removed");
+		expect(fake.removed).toEqual(["Thinking…"]);
+		expect(fake.seen(`dm-${OWNER}`)).toBe("Hello from the stub.");
 		expect(stub.requests[0]?.body.messages.at(-1)).toMatchObject({
 			role: "user",
 			content: "hi",

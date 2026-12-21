@@ -4,6 +4,11 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import type { Extension, Report } from "@earendil-works/pi-durable";
+import {
+	deliveries as createDeliveries,
+	type Deliveries,
+	deliverExtension,
+} from "../extensions/deliver/index.js";
 import { policyExtension } from "../extensions/policy/index.js";
 import { loadConfig } from "./config/index.js";
 import { compilePolicy } from "./config/policy.js";
@@ -30,6 +35,8 @@ export interface Tern {
 	readonly models: BuiltModels;
 	readonly healthPort: number;
 	readonly log: Logger;
+	/** Where answer deliveries go; a chat attaches to it. */
+	readonly deliveries: Deliveries;
 	/** Stops serving, stores pending commits, releases the lock. */
 	stop(): Promise<void>;
 	/** The exit code: 0 after stop(), 1 if the durable store failed. */
@@ -71,6 +78,7 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 	let lock: DataDirLock | undefined;
 	let health: HealthServer | undefined;
 	let state: "starting" | "ready" | "stopping" | "failed" = "starting";
+	const deliveries = createDeliveries();
 	try {
 		mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 		lock = lockDataDir(dataDir);
@@ -92,6 +100,8 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 					expiryMs: config.main.approvals.chatExpiryMinutes * 60_000,
 					log,
 				}),
+				// Answers on chat routes are posted durably (CHAT-4).
+				deliverExtension({ deliveries, log }),
 				...(options.extensions ?? []),
 			],
 			models: built.models,
@@ -114,7 +124,7 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 			healthPort: health.port,
 			coldStartMs: Math.round(performance.now()),
 		});
-		return running(durable, built, health, lock, log, (next) => {
+		return running(durable, built, health, lock, log, deliveries, (next) => {
 			const previous = state;
 			if (next === "stopping" && previous === "failed") return false;
 			if (next === "failed" && previous === "stopping") return false;
@@ -135,6 +145,7 @@ function running(
 	health: HealthServer,
 	lock: DataDirLock,
 	log: Logger,
+	deliveries: Deliveries,
 	enter: (state: "stopping" | "failed") => boolean,
 ): Tern {
 	let finish = (_code: number) => {};
@@ -168,5 +179,13 @@ function running(
 		})();
 		return stopping;
 	};
-	return { durable, models, healthPort: health.port, log, stop, done };
+	return {
+		durable,
+		models,
+		healthPort: health.port,
+		log,
+		deliveries,
+		stop,
+		done,
+	};
 }

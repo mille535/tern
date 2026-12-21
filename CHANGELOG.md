@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/mille535/tern/compare/v0.1.0...v0.1.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **release:** push Docker-format images so Podman keeps the health check ([#35](https://github.com/mille535/tern/issues/35)) ([7a17f55](https://github.com/mille535/tern/commit/7a17f554ced9c76cf9eeddaf2de9bb3d23fac5e0))
+
 ## 0.1.0 (2026-12-21)
 
 

@@ -1,0 +1,236 @@
+// The discord.js gateway, with discord.js's Client replaced by a fake that emits
+// the same events; the real builders still shape outgoing messages.
+import type { EventEmitter } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Inbound, Press } from "../../../../src/chat/discord/gateway.js";
+import { discordGateway } from "../../../../src/chat/discord/gateway.js";
+import { createLogger } from "../../../../src/core/log.js";
+
+const TOKEN = ["fake", "discord", "token"].join(".");
+
+interface Sent {
+	content?: string;
+	files: { name?: string }[];
+	components: {
+		toJSON(): { components: { custom_id: string; label: string }[] };
+	}[];
+}
+
+const state = vi.hoisted(() => ({
+	clients: [] as unknown[],
+	sendable: true,
+	loginError: undefined as Error | undefined,
+	sent: [] as unknown[],
+	edits: [] as unknown[],
+	tokens: [] as string[],
+}));
+
+vi.mock("discord.js", async (importOriginal) => {
+	const real = await importOriginal<typeof import("discord.js")>();
+	const { EventEmitter: Emitter } = await import("node:events");
+	class FakeClient extends Emitter {
+		readonly options: unknown;
+		destroyed = false;
+		constructor(options: unknown) {
+			super();
+			this.options = options;
+			state.clients.push(this);
+		}
+		channels = {
+			fetch: async (id: string) => ({
+				id,
+				isSendable: () => state.sendable,
+				send: async (payload: unknown) => {
+					state.sent.push(payload);
+					return { id: `sent-${state.sent.length}` };
+				},
+				messages: {
+					edit: async (messageId: string, payload: unknown) => {
+						state.edits.push({ id, messageId, payload });
+					},
+				},
+			}),
+		};
+		users = { createDM: async (userId: string) => ({ id: `dm-of-${userId}` }) };
+		async login(token: string) {
+			if (state.loginError) throw state.loginError;
+			state.tokens.push(token);
+			queueMicrotask(() => this.emit(real.Events.ClientReady));
+			return token;
+		}
+		async destroy() {
+			this.destroyed = true;
+		}
+	}
+	return { ...real, Client: FakeClient };
+});
+
+const { Events, GatewayIntentBits, Partials } = await import("discord.js");
+
+afterEach(() => {
+	state.clients.length = 0;
+	state.sent.length = 0;
+	state.edits.length = 0;
+	state.tokens.length = 0;
+	state.sendable = true;
+	state.loginError = undefined;
+});
+
+function connect() {
+	const logs: string[] = [];
+	const gateway = discordGateway({
+		token: () => TOKEN,
+		intents: ["Guilds", "DirectMessages"],
+		log: createLogger("info", (line) => logs.push(line)),
+	});
+	const messages: Inbound[] = [];
+	const presses: Press[] = [];
+	let closed = 0;
+	const ready = gateway.connect({
+		message: (m) => messages.push(m),
+		press: (p) => presses.push(p),
+		closed: () => {
+			closed += 1;
+		},
+	});
+	const client = state.clients.at(-1) as EventEmitter & {
+		options: { intents: unknown; partials: unknown };
+		destroyed: boolean;
+	};
+	return {
+		gateway,
+		ready,
+		client,
+		messages,
+		presses,
+		logs,
+		closed: () => closed,
+	};
+}
+
+describe("discordGateway", () => {
+	it("asks for the given intents and the Channel partial for DMs", async () => {
+		const { ready, client } = connect();
+		await ready;
+		expect(client.options.intents).toEqual([
+			GatewayIntentBits.Guilds,
+			GatewayIntentBits.DirectMessages,
+		]);
+		expect(client.options.partials).toEqual([Partials.Channel]);
+		expect(state.tokens).toEqual([TOKEN]);
+	});
+
+	it("passes messages on as Inbound", async () => {
+		const { ready, client, messages } = connect();
+		await ready;
+		client.emit(Events.MessageCreate, {
+			author: { id: "u1", bot: false },
+			guildId: null,
+			channelId: "c1",
+			content: "hello",
+		});
+		client.emit(Events.MessageCreate, {
+			author: { id: "u2", bot: true },
+			guildId: "g1",
+			channelId: "c2",
+			content: "",
+		});
+		expect(messages).toEqual([
+			{
+				authorId: "u1",
+				fromBot: false,
+				guildId: undefined,
+				channelId: "c1",
+				content: "hello",
+			},
+			{
+				authorId: "u2",
+				fromBot: true,
+				guildId: "g1",
+				channelId: "c2",
+				content: "",
+			},
+		]);
+	});
+
+	it("passes button presses on, acknowledging with deferUpdate, and ignores other interactions", async () => {
+		const { ready, client, presses } = connect();
+		await ready;
+		const deferUpdate = vi.fn(async () => {});
+		client.emit(Events.InteractionCreate, { isButton: () => false });
+		client.emit(Events.InteractionCreate, {
+			isButton: () => true,
+			customId: "tern:p:0",
+			user: { id: "u1" },
+			channelId: "c1",
+			deferUpdate,
+		});
+		expect(presses).toHaveLength(1);
+		expect(presses[0]).toMatchObject({
+			customId: "tern:p:0",
+			userId: "u1",
+			channelId: "c1",
+		});
+		await presses[0]?.ack();
+		expect(deferUpdate).toHaveBeenCalledOnce();
+	});
+
+	it("sends text, a file and buttons, and edits", async () => {
+		const { gateway, ready } = connect();
+		await ready;
+		expect(await gateway.send("c1", { content: "hi" })).toBe("sent-1");
+		await gateway.send("c1", {
+			file: { name: "report.md", bytes: new TextEncoder().encode("# R") },
+		});
+		await gateway.send("c1", {
+			content: "Run?",
+			buttons: [{ customId: "tern:p:0", label: "Approve" }],
+		});
+		const [text, file, ask] = state.sent as Sent[];
+		expect(text).toMatchObject({ content: "hi", files: [], components: [] });
+		expect(file?.files[0]?.name).toBe("report.md");
+		expect(ask?.components[0]?.toJSON().components[0]).toMatchObject({
+			custom_id: "tern:p:0",
+			label: "Approve",
+		});
+		await gateway.edit("c1", "m1", "new text");
+		expect(state.edits).toEqual([
+			{ id: "c1", messageId: "m1", payload: { content: "new text" } },
+		]);
+		expect(await gateway.dmChannel("u9")).toBe("dm-of-u9");
+	});
+
+	it("refuses a channel it cannot send to", async () => {
+		const { gateway, ready } = connect();
+		await ready;
+		state.sendable = false;
+		await expect(gateway.send("c1", { content: "x" })).rejects.toThrow(
+			"channel c1 cannot receive messages",
+		);
+	});
+
+	it("reports the end of the connection, logs errors by name, and closes", async () => {
+		const { gateway, ready, client, logs, closed } = connect();
+		await ready;
+		client.emit(Events.Error, Object.assign(new TypeError(`bad ${TOKEN}`)));
+		expect(logs.join("")).toContain('"error":"TypeError"');
+		expect(logs.join("")).not.toContain(TOKEN);
+		client.emit(Events.Invalidated);
+		expect(closed()).toBe(1);
+		await gateway.close();
+		expect(client.destroyed).toBe(true);
+	});
+
+	it("fails login without the token or Discord's message in the error", async () => {
+		state.loginError = Object.assign(
+			new Error(`An invalid token was provided: ${TOKEN}`),
+			{
+				name: "TokenInvalid",
+			},
+		);
+		const { ready } = connect();
+		const error = await ready.catch((e: Error) => e);
+		expect(String(error)).toBe("Error: Discord login failed (TokenInvalid)");
+		expect(String(error)).not.toContain(TOKEN);
+	});
+});

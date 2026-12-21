@@ -112,7 +112,7 @@ Each feature ships as a pi durable extension and has numbered requirements so is
 
 ### Chat interface (Discord first)
 
-- **CHAT-1** Must connect to Discord as a bot (discord.js v14, Gateway intents limited to what is needed).
+- **CHAT-1** Must connect to Discord as a bot (discord.js v14, Gateway intents limited to what is needed). Tern asks for `Guilds`, `GuildMessages` and `DirectMessages`; the privileged `MessageContent` intent only when some channel is free-response, since Discord sends the content of DMs and of messages that mention the bot without it.
 - **CHAT-2** Must map each DM, each thread, and each user within a shared channel to its own durable conversation. Server channels answer only on @mention unless the channel is marked free-response.
 - **CHAT-3** Must queue messages to a busy conversation as follow-ups, and support “steer” for a message that should change the current run.
 - **CHAT-4** Must stream progress by editing one status message (tool in use, subagents running), then post the answer. Long answers split at 2,000 characters or go as a Markdown attachment.
@@ -317,7 +317,7 @@ The model’s output is treated as untrusted, because anything it reads (a web p
 
 | Threat | Example | Controls |
 | --- | --- | --- |
-| Unauthorised user | A stranger DMs the bot or joins the server | Discord user, guild and channel allowlists; optional DM pairing codes; per-user rate limits |
+| Unauthorised user | A stranger DMs the bot or joins the server | Discord user, guild and channel allowlists, checked before anything else and logged without content; optional DM pairing codes; a per-user rate limit of 15 messages a minute, owners included (fixed in v1, configurable later) |
 | Prompt injection | A fetched page says “run this command” | Tool results tagged as untrusted data; tool policy and approvals still apply; no tool can widen its own permissions |
 | Destructive command | `rm -rf` or a force push | Sandbox boundary; always-on blocklist; approval for patterns marked risky; workspace snapshots before bulk edits (should) |
 | Secret exfiltration | Model tries to post an API key or send it to a URL | Secrets unreadable from the sandbox and absent from the prompt; outbound redaction of credential patterns on every Discord message and report; runners can add a host-level egress allowlist |

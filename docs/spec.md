@@ -280,7 +280,7 @@ The agent holds the secrets and the state; confined tool processes in the same c
 - **Session documents**: `tern.cron` (job registry), `tern.tasks` (index of open tasks across conversations), `tern.memory` (core memory per profile and user), `tern.spend` and `tern.spend.day` (spend for budgets and its daily history, see Budgets), `tern.routes` (chat route to conversation index: `{ conversation, profile, lastAt?, chosen?: { profile, base } }` per route, `chosen` being a `/profile` choice and the configured profile it replaced).
 - **Tasks**: `tern.cron-job` (one long-lived task per job), `tern.deliver` (retrying outbound delivery), `tern.extract-memory` (boundary extraction), `tern.task-worker` (subagent runs on handed-off task steps), plus pi durable’s built-in generation, tool and compaction tasks.
 - **Signals**: `tern.approval` (button press or CLI answer: `{ allow, by }`, keyed by a SHA-256 digest of the tool name and exact arguments; no answer by `approvals.chatExpiryMinutes` blocks the call). Stop from chat needs no signal: every chat adapter runs in the agent process, so `/stop` calls the conversation's `abort()`.
-- **One owner**: the agent opens `<dataDir>/tern.db` only after taking an exclusive SQLite lock on `<dataDir>/tern.lock`. A second process on the same data directory exits with an error; the kernel drops the lock when its owner dies, so a crash never leaves it stale.
+- **One owner**: the agent opens `<dataDir>/tern.db` only after taking an exclusive SQLite lock on `<dataDir>/tern.lock`. A second process on the same data directory exits with an error; the kernel drops the lock when its owner dies, so a crash never leaves it stale. `tern usage` and `tern config check` read the store beside the owner through a read-only Harness (pi durable's `readOnly`), which recovers nothing, runs no tasks and rejects every write; they never take the lock and never create the store.
 - **Shutdown**: SIGTERM or SIGINT turns `/readyz` to 503, stores pending commits and releases the lock before exit 0. A second signal exits at once (130); a durable store failure exits 1. Work left unfinished resumes on the next start.
 - **Side tables**: the FTS5 transcript index and the audit log live in the same SQLite file under a `k_` prefix, written by an `observeCommits()` follower so they never block a commit.
 
@@ -516,7 +516,8 @@ Secrets are a read-only directory mounted at `/run/secrets` rather than compose 
 - `config/tern.yaml`: providers, Discord allowlists, sandbox, proxy, budgets, defaults.
 - `config/profiles/*.yaml`: one file per profile.
 - Secrets only from `*_FILE` paths or environment variables, never from these files.
-- `tern config check` validates everything and prints the resolved policy per profile.
+- `tern config check` validates everything and prints the resolved policy per profile, and lists models marked free that reported a cost.
+- `tern usage [--profile <name> | --conversation <id>] [--since <YYYY-MM-DD>]` prints spend per day and profile, a profile's tokens and cost per model and day (failed attempts included), or one conversation's `pi.usage`; `--since` defaults to 7 days ago. It shows names and numbers only, never message content, and works while Tern runs.
 
 ## Configuration
 

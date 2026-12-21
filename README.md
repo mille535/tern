@@ -43,6 +43,14 @@ node dist/bin/tern.js config check --config config/tern.yaml
 It prints each profile's resolved models, sandbox and tool policy, and where each secret
 comes from (never its value), or every problem found, with exit code 1.
 
+See what Tern has spent, also while it runs:
+
+```bash
+node dist/bin/tern.js usage                                # spend per day and profile, last 7 days
+node dist/bin/tern.js usage --profile assistant --since 2026-12-01   # tokens and cost per model and day
+node dist/bin/tern.js usage --conversation 42              # one conversation; /usage shows its ID
+```
+
 ## Running
 
 ```bash

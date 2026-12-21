@@ -1,14 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	defineDoc,
 	defineExtension,
 	defineTask,
+	ReadOnlySession,
 	type Report,
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
-import { CONTEXT, openDurable } from "../../../src/core/durable.js";
+import { CONTEXT, openDurable, openViewer } from "../../../src/core/durable.js";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -136,5 +137,43 @@ describe("openDurable", () => {
 			outcome: { status: "completed", result: "woke" },
 		});
 		await second.close();
+	});
+});
+
+describe("openViewer (#24)", () => {
+	it("does not create a store that is not there", async () => {
+		const file = dbFile();
+		expect(await openViewer(file)).toBeUndefined();
+		expect(existsSync(file)).toBe(false);
+	});
+
+	it("reads beside the writer, which keeps writing, and refuses every write itself", async () => {
+		const file = dbFile();
+		const writer = await openDurable({
+			file,
+			extensions: [],
+			onReport: () => {},
+		});
+		await writer.harness.commit(async (tx) => {
+			(await tx.doc(Notes)).items.push("one");
+		}, CONTEXT);
+		const viewer = await openViewer(file);
+		if (viewer === undefined) throw new Error("no viewer");
+		expect(await viewer.harness.snapshot(Notes, CONTEXT)).toEqual({
+			items: ["one"],
+		});
+		await expect(
+			viewer.harness.commit(async (tx) => {
+				(await tx.doc(Notes)).items.push("from the viewer");
+			}, CONTEXT),
+		).rejects.toBeInstanceOf(ReadOnlySession);
+		await viewer.close();
+		await writer.harness.commit(async (tx) => {
+			(await tx.doc(Notes)).items.push("two");
+		}, CONTEXT);
+		expect(await writer.harness.snapshot(Notes, CONTEXT)).toEqual({
+			items: ["one", "two"],
+		});
+		await writer.close();
 	});
 });

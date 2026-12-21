@@ -247,18 +247,20 @@ describe("Discord slash commands", () => {
 		clock = Date.now();
 		await ledger.add("assistant", costing(0.25));
 		await ledger.add("researcher", costing(0.25));
-		expect(await t.run(OWNER, "usage")).toBe(
-			[
-				`Today (${dayOf(Date.now(), zone)}): assistant $0.2500; all profiles $0.5000.`,
-				"Last 7 days: assistant $1.2500; all profiles $3.5000.",
-				"This conversation: nothing used yet.",
-			].join("\n"),
+		const reply = await t.run(OWNER, "usage");
+		expect(reply.split("\n").slice(0, 2)).toEqual([
+			`Today (${dayOf(Date.now(), zone)}): assistant $0.2500; all profiles $0.5000.`,
+			"Last 7 days: assistant $1.2500; all profiles $3.5000.",
+		]);
+		expect(reply.split("\n")[2]).toMatch(
+			/^This conversation \(\d+\): nothing used yet\.$/,
 		);
+		expect(reply.split("\n")).toHaveLength(3);
 		t.faux.setResponses([fauxAssistantMessage("Counted.")]);
 		t.fake.say({ authorId: OWNER, content: "count me" });
 		await expect.poll(() => t.seen(DM)).toContain("Counted.");
 		expect(await t.run(OWNER, "usage")).toMatch(
-			/This conversation:\n- faux\/[^:]+: \d+ in, \d+ out, \d+ cached, \$0\.0000$/,
+			/This conversation \(\d+, see tern usage --conversation\):\n- faux\/[^:]+: \d+ in, \d+ out, \d+ cached, \$0\.0000$/,
 		);
 	});
 

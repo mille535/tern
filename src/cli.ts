@@ -12,6 +12,7 @@ import {
 	intentsFor,
 } from "./chat/discord/gateway.js";
 import { discordAdapter, discordProfile } from "./chat/discord/index.js";
+import { chatInfo } from "./chat/info.js";
 import { redacting } from "./chat/redacting.js";
 import { type Chat, HELP, startChat } from "./chat/service.js";
 import {
@@ -26,6 +27,8 @@ import { compilePolicy } from "./core/config/policy.js";
 import { buildModels } from "./core/models.js";
 import { createRedactor } from "./core/redact.js";
 import { startTern } from "./core/start.js";
+import { VERSION } from "./core/version.js";
+import { detectLandlock } from "./sandbox/local/index.js";
 
 export interface Io {
 	readonly stdin: Readable;
@@ -38,6 +41,8 @@ export interface Io {
 	readonly exit: (code: number) => void;
 	/** Builds the Discord connection; tests pass a fake. */
 	readonly discordGateway?: typeof discordGateway;
+	/** Probes Landlock for `/status`; tests pass a fake. */
+	readonly landlock?: typeof detectLandlock;
 }
 
 const USAGE =
@@ -194,6 +199,31 @@ function redactorFor(config: LoadedConfig, env: NodeJS.ProcessEnv) {
 	return createRedactor(values);
 }
 
+const STARTED_AT = Date.now();
+
+/** `/model`, `/usage` and `/status` (chat/info.ts); Landlock is probed once, on first use. */
+function infoFor(
+	config: LoadedConfig,
+	tern: Awaited<ReturnType<typeof startTern>>,
+	io: Io,
+) {
+	let abi: Promise<number | undefined> | undefined;
+	return chatInfo({
+		harness: tern.durable.harness,
+		config,
+		models: tern.models,
+		now: Date.now,
+		startedAt: STARTED_AT,
+		version: VERSION,
+		landlock: () => {
+			abi ??= (io.landlock ?? detectLandlock)(
+				config.main.sandbox.launcher.path,
+			).then((status) => (status.available ? status.abi : undefined));
+			return abi;
+		},
+	});
+}
+
 /** Runs the chat service on Discord (CHAT-1, CHAT-2). */
 function startDiscord(
 	config: LoadedConfig,
@@ -222,6 +252,7 @@ function startDiscord(
 		harness: tern.durable.harness,
 		adapter: redacting(adapter, redactorFor(config, io.env)),
 		deliveries: tern.deliveries,
+		info: infoFor(config, tern, io),
 		profiles: config.profiles,
 		model: (name) => {
 			const m = tern.models.profileModel(name);
@@ -261,6 +292,7 @@ async function chat(
 		harness: tern.durable.harness,
 		adapter: redacting(adapter, redactorFor(config, io.env)),
 		deliveries: tern.deliveries,
+		info: infoFor(config, tern, io),
 		profiles: config.profiles,
 		model: (name) => {
 			const m = tern.models.profileModel(name);

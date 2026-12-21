@@ -10,7 +10,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Logger } from "../../core/log.js";
 import type { ChatAdapter, ChatEvent } from "../adapter.js";
-import type { DiscordGateway, Inbound, Press } from "./gateway.js";
+import type { CommandCall, DiscordGateway, Inbound, Press } from "./gateway.js";
 import { DISCORD_LIMIT, splitMessage } from "./split.js";
 
 /** The `discord` config section, as far as the adapter uses it. */
@@ -238,6 +238,50 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 		});
 	};
 
+	/** Commands waiting for their reply, by event id. */
+	const pending = new Map<string, CommandCall>();
+
+	/**
+	 * A slash command passes the same allowlist, routes and rate limit as a
+	 * message, without a mention. Others get no reply (fail closed).
+	 */
+	const onCommand = (call: CommandCall) => {
+		const as: Inbound = {
+			id: call.id,
+			authorId: call.userId,
+			fromBot: false,
+			guildId: call.guildId,
+			channelId: call.channelId,
+			parentId: call.parentId,
+			mentioned: true,
+			content: call.name,
+		};
+		if (!allowed.has(call.userId)) return drop("user", as);
+		const routed = routeOf(as);
+		if ("reason" in routed) return drop(routed.reason, as);
+		const limited = !admit(call.userId);
+		if (limited) drop("rate", as);
+		void call
+			.defer()
+			.then(() => {
+				if (limited) return call.answer(SLOW_DOWN);
+				pending.set(call.id, call);
+				deliver({
+					kind: "command",
+					route: routed.route,
+					sender: { id: call.userId, owner: owners.has(call.userId) },
+					id: call.id,
+					name: call.name,
+					args: call.args,
+				});
+			})
+			.catch((error: unknown) =>
+				log.warn("discord command failed", {
+					error: error instanceof Error ? error.name : "unknown",
+				}),
+			);
+	};
+
 	const onPress = (press: Press) => {
 		const [prefix, prompt, index] = press.customId.split(":");
 		const open = prompt === undefined ? undefined : prompts.get(prompt);
@@ -270,6 +314,7 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 			await gateway.connect({
 				message: onMessage,
 				press: onPress,
+				command: onCommand,
 				closed: () => resolveEnded(),
 			});
 		},
@@ -313,6 +358,16 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 					? `${text.slice(0, DISCORD_LIMIT - 1)}…`
 					: text;
 			await gateway.edit(await channelOf(route), id, content);
+		},
+		async reply(id, text) {
+			const call = pending.get(id);
+			if (call === undefined) throw new Error(`no command ${id} is waiting`);
+			pending.delete(id);
+			await call.answer(
+				text.length > DISCORD_LIMIT
+					? `${text.slice(0, DISCORD_LIMIT - 1)}…`
+					: text,
+			);
 		},
 		async remove(route, id) {
 			if (!sent.get(route)?.delete(id)) {

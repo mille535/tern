@@ -43,6 +43,8 @@ export interface ChainOptions {
 	readonly ledger: () => SpendLedger | undefined;
 	/** Logs an operator warning, such as a free model that charged. */
 	readonly warn: (message: string) => void;
+	/** Told how each member's request ended, for `/status` (#43, Q4). */
+	readonly observe?: (provider: string, failure: string | undefined) => void;
 }
 
 /** The chain's model: the smallest limits of its members, so compaction suits any of them. */
@@ -182,6 +184,15 @@ export function chainProvider(options: ChainOptions): Provider {
 					if (event.type === "done") await charge(member, event.message);
 					if (event.type === "error") await charge(member, event.error);
 					out.push(event);
+				}
+				// An abort says nothing about the provider.
+				if (result !== undefined && result.stopReason !== "aborted") {
+					options.observe?.(
+						member.model.provider,
+						result.stopReason === "error"
+							? result.errorMessage || "error"
+							: undefined,
+					);
 				}
 				if (streaming) {
 					out.end(result);

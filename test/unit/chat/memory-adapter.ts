@@ -15,6 +15,15 @@ export interface MemoryAdapter extends ChatAdapter {
 	readonly history: string[];
 	/** The key of each send that had one. */
 	readonly keys: string[];
+	/** Replies to command events, by event id. */
+	readonly replies: { id: string; text: string }[];
+	/** The user runs a platform command; resolves with its replies. */
+	command(
+		route: string,
+		name: string,
+		args?: string,
+		sender?: Sender,
+	): Promise<string[]>;
 	say(route: string, text: string, sender?: Sender): Promise<void>;
 	choose(
 		route: string,
@@ -35,6 +44,7 @@ export function memoryAdapter(): MemoryAdapter {
 	const prompts = new Map<string, string>();
 	const history: string[] = [];
 	const keys: string[] = [];
+	const replies: { id: string; text: string }[] = [];
 	let handler: ((event: ChatEvent) => Promise<void>) | undefined;
 	let next = 0;
 	let end: () => void = () => {};
@@ -47,6 +57,12 @@ export function memoryAdapter(): MemoryAdapter {
 		prompts,
 		history,
 		keys,
+		replies,
+		async command(route, name, args = "", sender = OWNER) {
+			const id = `c${++next}`;
+			await handler?.({ kind: "command", route, sender, id, name, args });
+			return replies.filter((r) => r.id === id).map((r) => r.text);
+		},
 		ended,
 		visible,
 		async start(h) {
@@ -58,6 +74,9 @@ export function memoryAdapter(): MemoryAdapter {
 			history.push(`send ${text}`);
 			if (options?.key !== undefined) keys.push(options.key);
 			return id;
+		},
+		async reply(id, text) {
+			replies.push({ id, text });
 		},
 		async remove(_route, id) {
 			const text = messages.get(id);

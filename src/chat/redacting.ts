@@ -12,6 +12,7 @@ export function redacting(
 		start: (onEvent) => adapter.start(onEvent),
 		send: (route, text, options) => adapter.send(route, redact(text), options),
 		edit: (route, id, text) => adapter.edit(route, id, redact(text)),
+		reply: (id, text) => adapter.reply(id, redact(text)),
 		remove: (route, id) => adapter.remove(route, id),
 		attach: async (route, name, bytes) => {
 			let text: string;

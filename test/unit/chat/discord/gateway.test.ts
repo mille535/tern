@@ -2,7 +2,11 @@
 // the same events; the real builders still shape outgoing messages.
 import type { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Inbound, Press } from "../../../../src/chat/discord/gateway.js";
+import type {
+	CommandCall,
+	Inbound,
+	Press,
+} from "../../../../src/chat/discord/gateway.js";
 import { discordGateway } from "../../../../src/chat/discord/gateway.js";
 import { createLogger } from "../../../../src/core/log.js";
 
@@ -25,6 +29,8 @@ const state = vi.hoisted(() => ({
 	edits: [] as unknown[],
 	tokens: [] as string[],
 	deleted: [] as unknown[],
+	registered: [] as unknown[],
+	registerError: undefined as Error | undefined,
 	sendError: undefined as Error | undefined,
 }));
 
@@ -60,10 +66,18 @@ vi.mock("discord.js", async (importOriginal) => {
 		};
 		users = { createDM: async (userId: string) => ({ id: `dm-of-${userId}` }) };
 		user = { id: "500000000000000001" };
+		application = {
+			commands: {
+				set: async (data: unknown[]) => {
+					if (state.registerError) throw state.registerError;
+					state.registered.push(...data);
+				},
+			},
+		};
 		async login(token: string) {
 			if (state.loginError) throw state.loginError;
 			state.tokens.push(token);
-			queueMicrotask(() => this.emit(real.Events.ClientReady));
+			queueMicrotask(() => this.emit(real.Events.ClientReady, this));
 			return token;
 		}
 		async destroy() {
@@ -73,9 +87,16 @@ vi.mock("discord.js", async (importOriginal) => {
 	return { ...real, Client: FakeClient };
 });
 
-const { DiscordAPIError, Events, GatewayIntentBits, Partials } = await import(
-	"discord.js"
-);
+const {
+	ApplicationIntegrationType,
+	DiscordAPIError,
+	Events,
+	GatewayIntentBits,
+	InteractionContextType,
+	MessageFlags,
+	Partials,
+} = await import("discord.js");
+const { COMMANDS } = await import("../../../../src/chat/discord/gateway.js");
 const { PermanentSendError } = await import("../../../../src/chat/adapter.js");
 
 afterEach(() => {
@@ -84,6 +105,8 @@ afterEach(() => {
 	state.edits.length = 0;
 	state.tokens.length = 0;
 	state.deleted.length = 0;
+	state.registered.length = 0;
+	state.registerError = undefined;
 	state.sendError = undefined;
 	state.sendable = true;
 	state.loginError = undefined;
@@ -99,9 +122,11 @@ function connect() {
 	const messages: Inbound[] = [];
 	const presses: Press[] = [];
 	let closed = 0;
+	const commands: CommandCall[] = [];
 	const ready = gateway.connect({
 		message: (m) => messages.push(m),
 		press: (p) => presses.push(p),
+		command: (c) => commands.push(c),
 		closed: () => {
 			closed += 1;
 		},
@@ -116,6 +141,7 @@ function connect() {
 		client,
 		messages,
 		presses,
+		commands,
 		logs,
 		closed: () => closed,
 	};
@@ -189,8 +215,12 @@ describe("discordGateway", () => {
 		const { ready, client, presses } = connect();
 		await ready;
 		const deferUpdate = vi.fn(async () => {});
-		client.emit(Events.InteractionCreate, { isButton: () => false });
 		client.emit(Events.InteractionCreate, {
+			isChatInputCommand: () => false,
+			isButton: () => false,
+		});
+		client.emit(Events.InteractionCreate, {
+			isChatInputCommand: () => false,
 			isButton: () => true,
 			customId: "tern:p:0",
 			user: { id: "u1" },
@@ -244,6 +274,102 @@ describe("discordGateway", () => {
 		const error = await gateway.send("c1", { content: "x" }).catch((e) => e);
 		expect(error).toBeInstanceOf(PermanentSendError);
 		expect(String(error)).toContain("channel c1 cannot receive messages");
+	});
+
+	it("registers the slash commands globally, for servers and DMs (#43 Q5)", async () => {
+		const { ready } = connect();
+		await ready;
+		const data = state.registered as {
+			name: string;
+			contexts: number[];
+			integration_types: number[];
+			options?: { name: string; required: boolean }[];
+		}[];
+		expect(data.map((d) => d.name)).toEqual(COMMANDS.map((c) => c.name));
+		expect(data.map((d) => d.name)).toEqual([
+			"new",
+			"stop",
+			"steer",
+			"profile",
+			"model",
+			"usage",
+			"status",
+		]);
+		for (const d of data) {
+			expect(d.contexts).toEqual([
+				InteractionContextType.Guild,
+				InteractionContextType.BotDM,
+			]);
+			expect(d.integration_types).toEqual([
+				ApplicationIntegrationType.GuildInstall,
+			]);
+		}
+		expect(data.find((d) => d.name === "steer")?.options).toMatchObject([
+			{ name: "text", required: true },
+		]);
+		expect(data.find((d) => d.name === "profile")?.options).toMatchObject([
+			{ name: "name", required: false },
+		]);
+	});
+
+	it("still connects when registration fails, logging the error by name", async () => {
+		state.registerError = new TypeError(`bad ${TOKEN}`);
+		const { ready, logs } = connect();
+		await ready;
+		expect(logs.join("")).toContain('"msg":"discord commands not registered"');
+		expect(logs.join("")).not.toContain(TOKEN);
+	});
+
+	it("passes slash commands on, deferring privately and answering by editing the reply", async () => {
+		const { ready, client, commands } = connect();
+		await ready;
+		const deferReply = vi.fn(async () => {});
+		const editReply = vi.fn(async () => {});
+		const command = (name: string, value: string | null, channel: unknown) => ({
+			isChatInputCommand: () => true,
+			isButton: () => false,
+			id: `i-${name}`,
+			commandName: name,
+			options: {
+				getString: (option: string) =>
+					option === "name" || option === "text" ? value : null,
+			},
+			user: { id: "u1" },
+			guildId: "g1",
+			channelId: "t1",
+			channel,
+			deferReply,
+			editReply,
+		});
+		client.emit(
+			Events.InteractionCreate,
+			command("profile", "researcher", {
+				isThread: () => true,
+				parentId: "c1",
+			}),
+		);
+		client.emit(Events.InteractionCreate, command("new", null, null));
+		client.emit(
+			Events.InteractionCreate,
+			command("profile", null, { isThread: () => false }),
+		);
+		expect(commands).toMatchObject([
+			{
+				id: "i-profile",
+				name: "profile",
+				args: "researcher",
+				userId: "u1",
+				guildId: "g1",
+				channelId: "t1",
+				parentId: "c1",
+			},
+			{ id: "i-new", name: "new", args: "", parentId: undefined },
+			{ name: "profile", args: "" },
+		]);
+		await commands[0]?.defer();
+		await commands[0]?.answer("Done.");
+		expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+		expect(editReply).toHaveBeenCalledWith({ content: "Done." });
 	});
 
 	it("sends a nonce Discord enforces, and deletes messages", async () => {

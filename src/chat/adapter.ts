@@ -21,6 +21,15 @@ export type ChatEvent =
 			readonly sender: Sender;
 			readonly prompt: string;
 			readonly choice: string;
+	  }
+	| {
+			/** A platform command, such as a Discord slash command; answer it with `reply(id)`. */
+			readonly kind: "command";
+			readonly route: string;
+			readonly sender: Sender;
+			readonly id: string;
+			readonly name: string;
+			readonly args: string;
 	  };
 
 /** The platform refused a message for good (such as missing permissions); retrying cannot help. */
@@ -46,6 +55,8 @@ export interface ChatAdapter {
 	send(route: string, text: string, options?: SendOptions): Promise<string>;
 	/** Replaces the text of a message `send()` returned. */
 	edit(route: string, id: string, text: string): Promise<void>;
+	/** Answers a `command` event, seen only by its sender where the platform allows. */
+	reply(id: string, text: string): Promise<void>;
 	/** Deletes a message `send()` returned, such as a finished status message. */
 	remove(route: string, id: string): Promise<void>;
 	/** Sends a file and returns its message id. */

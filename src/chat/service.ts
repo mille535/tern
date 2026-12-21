@@ -24,13 +24,13 @@ import type { Logger } from "../core/log.js";
 import { Approval } from "../extensions/approvals/index.js";
 import type { Deliverer, Deliveries } from "../extensions/deliver/index.js";
 import { Binding } from "../extensions/policy/index.js";
-import type { ChatAdapter, ChatEvent } from "./adapter.js";
-import { RoutesDoc } from "./routes.js";
+import type { ChatAdapter, ChatEvent, Sender } from "./adapter.js";
+import { type Chosen, RoutesDoc } from "./routes.js";
 
 export { RoutesDoc } from "./routes.js";
 
 export const HELP =
-	"Commands: /new starts a new conversation, /stop stops the current answer, /steer <text> changes it.";
+	"Commands: /new starts a new conversation, /stop stops the current answer, /steer <text> changes it, /profile [name] shows or changes the profile, /model shows the models, /usage shows today's spend, /status shows how Tern is running.";
 
 export interface ChatOptions {
 	readonly harness: Harness;
@@ -41,6 +41,11 @@ export interface ChatOptions {
 	readonly log: Logger;
 	/** The clock the durable store uses (`HarnessOptions.now`); Date.now by default. */
 	readonly now?: () => number;
+	/** The text of `/model`, `/usage` and `/status` (chat/info.ts). */
+	readonly info?: (
+		command: "model" | "usage" | "status",
+		on: { readonly profile: string; readonly conversation: ConversationId },
+	) => Promise<string>;
 	/** Where tern.deliver tasks post answers; the chat attaches once listening. */
 	readonly deliveries?: Deliveries;
 	/** The profile of a route not open yet; undefined ignores its events. */
@@ -131,6 +136,8 @@ class Route {
 	conversation!: Conversation;
 	/** Time of the latest message, when known. */
 	lastAt: number | undefined;
+	/** A `/profile` choice in force, if any. */
+	chosen: Chosen | undefined;
 	/** The newest view, for the context reset. */
 	view: ConversationView | undefined;
 	private stopWatch: (() => Promise<unknown>) | undefined;
@@ -304,6 +311,7 @@ export function startChat(options: ChatOptions): Chat {
 				conversation: conversation.id,
 				profile,
 				...(first === undefined ? {} : { lastAt: at }),
+				...(route.chosen === undefined ? {} : { chosen: route.chosen }),
 			};
 			(await tx.doc(Binding, conversation.id)).profile = profile;
 		}, CONTEXT);
@@ -324,10 +332,27 @@ export function startChat(options: ChatOptions): Chat {
 		route.lastAt = at;
 	};
 
+	/**
+	 * The profile the route should use: a `/profile` choice while the configured
+	 * profile is still the one it replaced; otherwise the configured one, since a
+	 * config change wins (#40 Q3, #43 Q2).
+	 */
+	const desired = (route: Route): string => {
+		const configured = options.profileFor?.(route.id);
+		const chosen = route.chosen;
+		if (chosen !== undefined) {
+			if (configured === undefined || configured === chosen.base) {
+				return chosen.profile;
+			}
+			route.chosen = undefined; // stored with the next conversation
+		}
+		return configured ?? route.profile;
+	};
+
 	/** Why the route's next message starts a new conversation, if it does. */
 	const staleBecause = (route: Route): string | undefined => {
-		const profile = options.profileFor?.(route.id);
-		if (profile !== undefined && profile !== route.profile) {
+		const profile = desired(route);
+		if (profile !== route.profile) {
 			return `this channel now uses the ${profile} profile`;
 		}
 		const resets = options.resets;
@@ -352,49 +377,119 @@ export function startChat(options: ChatOptions): Chat {
 	const busy = async (route: Route) =>
 		(await liveOf(route.conversation.id))?.run !== undefined;
 
-	const onMessage = async (route: Route, text: string) => {
-		if (text === "/new") {
-			await create(route, options.profileFor?.(route.id) ?? route.profile);
-			await adapter.send(route.id, "Started a new conversation.");
-			return;
-		}
-		if (text === "/stop") {
-			if (await busy(route)) await route.conversation.abort(CONTEXT);
-			else await adapter.send(route.id, "Nothing to stop.");
-			return;
-		}
-		if (text === "/steer" || text.startsWith("/steer ")) {
-			const content = text.slice("/steer".length).trim();
-			if (content === "") {
-				await adapter.send(route.id, HELP);
+	/**
+	 * Runs a command (CHAT-5): a Discord slash command, or a `/` line typed in
+	 * any chat. `reply` answers the sender, privately where the platform can.
+	 */
+	const onCommand = async (
+		route: Route,
+		sender: Sender,
+		name: string,
+		args: string,
+		reply: (text: string) => Promise<void>,
+		privately: boolean,
+	) => {
+		switch (name) {
+			case "new":
+				await create(route, desired(route));
+				await reply("Started a new conversation.");
+				return;
+			case "stop":
+				if (await busy(route)) {
+					await route.conversation.abort(CONTEXT);
+					if (privately) await reply("Stopping the current answer.");
+				} else await reply("Nothing to stop.");
+				return;
+			case "steer": {
+				if (args === "") {
+					await reply(HELP);
+					return;
+				}
+				const isBusy = await busy(route);
+				await submit(route, {
+					type: "input",
+					content: args,
+					...(isBusy ? { whenBusy: "steer" as const } : {}),
+				});
+				if (!isBusy) {
+					await reply("Nothing to steer, so Tern answers it as a new message.");
+				} else if (privately) await reply("Steering the current answer.");
 				return;
 			}
-			const isBusy = await busy(route);
-			await submit(route, {
-				type: "input",
-				content,
-				...(isBusy ? { whenBusy: "steer" as const } : {}),
-			});
-			if (!isBusy)
-				await adapter.send(
-					route.id,
-					"Nothing to steer, so Tern answers it as a new message.",
-				);
+			case "profile":
+				await onProfile(route, sender, args, reply, privately);
+				return;
+			case "model":
+			case "usage":
+			case "status": {
+				if (name !== "model" && !sender.owner) {
+					await reply(`Only an owner can use /${name}.`);
+					return;
+				}
+				const text = await options.info?.(name, {
+					profile: route.profile,
+					conversation: route.conversation.id,
+				});
+				await reply(text ?? `/${name} is not available here.`);
+				return;
+			}
+			default:
+				await reply(HELP);
+		}
+	};
+
+	/** `/profile [name|default]`: owners only (#43 Q1); the choice sticks (Q2). */
+	const onProfile = async (
+		route: Route,
+		sender: Sender,
+		args: string,
+		reply: (text: string) => Promise<void>,
+		privately: boolean,
+	) => {
+		const names = [...options.profiles.keys()].sort();
+		if (args === "") {
+			await reply(
+				`This conversation uses the ${route.profile} profile. Profiles: ${names.join(", ")}.`,
+			);
 			return;
 		}
+		if (!sender.owner) {
+			await reply("Only an owner can change the profile.");
+			return;
+		}
+		const base =
+			route.chosen?.base ?? options.profileFor?.(route.id) ?? route.profile;
+		const target = args === "default" ? base : args;
+		if (!options.profiles.has(target)) {
+			await reply(`No profile ${target}. Profiles: ${names.join(", ")}.`);
+			return;
+		}
+		route.chosen = target === base ? undefined : { profile: target, base };
+		await create(route, target);
+		const notice = `Started a new conversation on the ${target} profile.`;
+		await adapter.send(route.id, notice);
+		if (privately) await reply(notice);
+	};
+
+	const onMessage = async (route: Route, sender: Sender, text: string) => {
 		if (text.startsWith("/")) {
-			await adapter.send(route.id, HELP);
+			const command = text.slice(1).split(/\s+/)[0] ?? "";
+			const args = text.slice(1 + command.length).trim();
+			await onCommand(
+				route,
+				sender,
+				command,
+				args,
+				(t) => adapter.send(route.id, t).then(() => {}),
+				false,
+			);
 			return;
 		}
 		const isBusy = await busy(route);
 		const stale = isBusy ? undefined : staleBecause(route);
 		if (stale !== undefined) {
 			await adapter.send(route.id, `Started a new conversation (${stale}).`);
-			await create(
-				route,
-				options.profileFor?.(route.id) ?? route.profile,
-				text,
-			);
+			await create(route, desired(route), text);
 			return;
 		}
 		await submit(route, { type: "input", content: text });
@@ -409,15 +504,30 @@ export function startChat(options: ChatOptions): Chat {
 		let route = routes.get(event.route);
 		if (route === undefined) {
 			const profile = options.profileFor?.(event.route);
-			if (profile === undefined || event.kind !== "message") return;
+			if (profile === undefined || event.kind === "choice") return;
 			// A first message that is not a command goes in the route's first commit.
-			const first = event.text.startsWith("/") ? undefined : event.text;
+			const first =
+				event.kind === "message" && !event.text.startsWith("/")
+					? event.text
+					: undefined;
 			const opened = await open(event.route, profile, first);
 			if (opened.admitted) return;
 			route = opened.route;
 		}
 		if (event.kind === "message") {
-			await onMessage(route, event.text);
+			await onMessage(route, event.sender, event.text);
+			return;
+		}
+		if (event.kind === "command") {
+			const { id } = event;
+			await onCommand(
+				route,
+				event.sender,
+				event.name,
+				event.args.trim(),
+				(text) => adapter.reply(id, text),
+				true,
+			);
 			return;
 		}
 		const prompt = route.prompts.get(event.prompt);
@@ -469,6 +579,7 @@ export function startChat(options: ChatOptions): Chat {
 		}
 		const route = new Route(id, stored?.profile ?? profile, options);
 		route.lastAt = stored?.lastAt;
+		route.chosen = stored?.chosen;
 		routes.set(id, route);
 		if (existing !== undefined) {
 			await route.bind(existing);
@@ -488,9 +599,12 @@ export function startChat(options: ChatOptions): Chat {
 				route: event.route,
 				error: error instanceof Error ? error.name : "unknown",
 			});
-			await adapter
-				.send(event.route, "Something went wrong; see the log.")
-				.catch(() => {});
+			const sorry = "Something went wrong; see the log.";
+			// A command waits for its reply (a Discord interaction would hang).
+			await (event.kind === "command"
+				? adapter.reply(event.id, sorry)
+				: adapter.send(event.route, sorry)
+			).catch(() => {});
 		}
 	};
 	const started = adapter.start(async (event) => {

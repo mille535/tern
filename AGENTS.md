@@ -149,7 +149,7 @@ npm run test:durability        # kill-and-reopen scenarios
 npm run test:sandbox           # Landlock and runner isolation (needs rootless Podman)
 npm run test:live              # real providers; never in PR CI
 npm run build
-podman build -t tern:dev --target tern .
+podman build --format docker -t tern:dev --target tern .
 ```
 
 Iterate on single files; run the full set before opening or updating a PR.

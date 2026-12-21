@@ -70,10 +70,11 @@ Like `tern start` it takes the data directory lock, so it cannot run beside a ru
 ### Running in a container
 
 ```bash
-podman build --target tern -t tern .
+podman build --format docker --target tern -t tern .
 ```
 
-The image runs as UID 10001 with a read-only root: state goes to the `/data` volume, tool
+`--format docker` keeps the image's health check, which Podman drops from OCI-format
+images; released images are pushed in Docker format for the same reason. The image runs as UID 10001 with a read-only root: state goes to the `/data` volume, tool
 files to `/workspaces`, and config is read from `/config/tern.yaml`. It needs a tmpfs on
 `/tmp`. `deploy/compose.yaml` runs it with `podman compose` or `docker compose`, and
 `deploy/quadlet/` runs it as a rootless systemd service under Podman. Each file says how

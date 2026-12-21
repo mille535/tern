@@ -1,11 +1,14 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { expect } from "vitest";
+import { compilePolicy } from "../../../src/core/config/policy.js";
 import { CONTEXT } from "../../../src/core/durable.js";
+import { createLogger } from "../../../src/core/log.js";
+import { Approval } from "../../../src/extensions/approvals/index.js";
 import {
-	Approval,
-	approvalsExtension,
-} from "../../../src/extensions/approvals/index.js";
+	Binding,
+	policyExtension,
+} from "../../../src/extensions/policy/index.js";
 import { answered, live } from "../harness/read.js";
 import { defineScenario } from "../harness/scenario.js";
 
@@ -16,9 +19,10 @@ export default defineScenario({
 	killAt: "parked",
 	setup: ({ phase, marker }) => ({
 		extensions: [
-			approvalsExtension({
-				needsApproval: (call) => call.name === "deploy",
+			policyExtension({
+				policies: new Map([["ops", compilePolicy({ deploy: "approve" })]]),
 				expiryMs: 24 * 60 * 60_000,
+				log: createLogger("error", () => {}),
 			}),
 			defineExtension({
 				name: "scenario-tools",
@@ -47,6 +51,9 @@ export default defineScenario({
 				: [fauxAssistantMessage("Deployed.")],
 	}),
 	start: async (env) => {
+		await env.harness.commit(async (tx) => {
+			(await tx.doc(Binding, env.root.id)).profile = "ops";
+		}, CONTEXT);
 		await env.root.submit({ type: "input", content: "deploy" }, CONTEXT);
 		for (;;) {
 			const slot = (await live(env)).tools?.[0];

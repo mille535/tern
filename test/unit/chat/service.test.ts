@@ -17,13 +17,17 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 import { type Chat, RoutesDoc, startChat } from "../../../src/chat/service.js";
 import { loadConfig } from "../../../src/core/config/index.js";
+import { compilePolicy } from "../../../src/core/config/policy.js";
 import {
 	CONTEXT,
 	type Durable,
 	openDurable,
 } from "../../../src/core/durable.js";
 import { createLogger } from "../../../src/core/log.js";
-import { approvalsExtension } from "../../../src/extensions/approvals/index.js";
+import {
+	Binding,
+	policyExtension,
+} from "../../../src/extensions/policy/index.js";
 import { configDir, MINIMAL_MAIN, SECRET_ENV } from "../core/config/helpers.js";
 import { memoryAdapter } from "./memory-adapter.js";
 
@@ -33,6 +37,8 @@ description: test
 persona: You are a test persona.
 model:
   primary: default
+tools:
+  deploy: approve
 `;
 
 const deployed: unknown[] = [];
@@ -96,9 +102,12 @@ async function setup(options: { file?: string; expiryMs?: number } = {}) {
 		file,
 		models,
 		extensions: [
-			approvalsExtension({
-				needsApproval: (call) => call.name === "deploy",
+			policyExtension({
+				policies: new Map(
+					[...config.profiles].map(([n, p]) => [n, compilePolicy(p.tools)]),
+				),
 				expiryMs: options.expiryMs ?? 60_000,
+				log: createLogger("error", () => {}),
 			}),
 			defineExtension({ name: "test-tools", tools: [deploy] }),
 		],
@@ -160,7 +169,11 @@ describe("startChat", () => {
 		await adapter.waitFor("Hello there.");
 		expect([...adapter.messages.values()]).toEqual(["Hello there."]);
 		expect(system).toContain("You are a test persona.");
-		expect(await routeOf(harness)).toMatchObject({ profile: "assistant" });
+		const route = await routeOf(harness);
+		expect(route).toMatchObject({ profile: "assistant" });
+		expect(
+			await harness.snapshot(Binding, route?.conversation as never, CONTEXT),
+		).toEqual({ profile: "assistant" });
 	});
 
 	it("streams a long answer by editing the same message", async () => {
@@ -279,6 +292,36 @@ describe("startChat", () => {
 
 		const second = await setup({ file: first.file });
 		expect((await routeOf(second.harness))?.conversation).toBe(id);
+	});
+
+	it("binds a conversation made before tern.binding existed when its route opens", async () => {
+		const first = await setup();
+		// Point the route at a conversation with no binding, as before #42.
+		const old = await first.harness.createConversation(
+			{
+				ownership: { kind: "ownerless" },
+				agent: {
+					model: { provider: "faux", modelId: first.faux.getModel().id },
+				},
+			},
+			CONTEXT,
+		);
+		await first.harness.commit(async (tx) => {
+			(await tx.doc(RoutesDoc)).routes[ROUTE] = {
+				conversation: old.id,
+				profile: "assistant",
+			};
+		}, CONTEXT);
+		expect(
+			await first.harness.snapshot(Binding, old.id, CONTEXT),
+		).toBeUndefined();
+		await first.close();
+
+		const second = await setup({ file: first.file });
+		expect((await routeOf(second.harness))?.conversation).toBe(old.id);
+		expect(await second.harness.snapshot(Binding, old.id, CONTEXT)).toEqual({
+			profile: "assistant",
+		});
 	});
 });
 

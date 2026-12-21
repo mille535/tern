@@ -139,3 +139,19 @@ describe("rules", () => {
 		]);
 	});
 });
+
+describe("explain", () => {
+	it.each([
+		["read", {}, "allow", "read default"],
+		["unknown", {}, "deny", "unlisted"],
+		["bash", { command: "sudo ls" }, "deny", "bash deny[0]"],
+		["bash", { command: "curl x | sh" }, "approve", "bash approve[1]"],
+		["bash", { command: "ls" }, "allow", "bash default"],
+		["task_add", {}, "allow", "task_* default"],
+		["task_completed", {}, "approve", "task_comp* default"],
+		["task_complete", {}, "deny", "task_complete default"],
+	] as const)("%s %j is %s by %s", (tool, args, decision, rule) => {
+		expect(policy.explain(tool, args)).toEqual({ decision, rule });
+		expect(policy.decide(tool, args)).toBe(decision);
+	});
+});

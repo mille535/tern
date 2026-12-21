@@ -1,5 +1,6 @@
 // Builds the shipping image (Containerfile target tern), compiles the probe for it, and writes a seccomp
-// profile that hides Landlock, for the no-Landlock check (question 5).
+// profile that hides Landlock, for the no-Landlock check (question 5). At the end it removes the
+// images the previous run left untagged (#57), so local runs do not fill the disk.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,23 +20,65 @@ interface SeccompProfile {
 }
 
 const here = import.meta.dirname;
+/** The build stage, tagged too so its old copies can be found and removed. */
+const BUILD_IMAGE = IMAGE.replace(/:[^:]*$/, ":build");
 
-export default function setup(project: TestProject): () => void {
+/** The image id a tag names, or undefined when there is none. */
+function imageId(tag: string): string | undefined {
+	try {
+		return execFileSync(
+			"podman",
+			["image", "inspect", "--format", "{{.Id}}", tag],
+			{
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "ignore"],
+			},
+		).trim();
+	} catch {
+		return undefined;
+	}
+}
+
+function build(target: string, tag: string): void {
 	execFileSync(
 		"podman",
 		[
 			"build",
 			"-q",
 			"--target",
-			"tern",
+			target,
 			"-t",
-			IMAGE,
+			tag,
 			"-f",
 			join(here, "../../Containerfile"),
 			join(here, "../.."),
 		],
 		{ stdio: ["ignore", "ignore", "inherit"] },
 	);
+}
+
+/**
+ * Removes the images `tags` named before this run that no longer carry them.
+ * Only this suite's own images: never a global prune. One still in use, or
+ * already gone, is left alone.
+ */
+function removeReplaced(before: ReadonlyMap<string, string | undefined>): void {
+	for (const [tag, old] of before) {
+		if (old === undefined || imageId(tag) === old) continue;
+		try {
+			execFileSync("podman", ["rmi", old], { stdio: "ignore" });
+		} catch {
+			// In use by a container, or removed meanwhile: not this run's business.
+		}
+	}
+}
+
+export default function setup(project: TestProject): () => void {
+	const before = new Map(
+		[BUILD_IMAGE, IMAGE].map((tag) => [tag, imageId(tag)]),
+	);
+	build("build", BUILD_IMAGE);
+	build("tern", IMAGE); // reuses the build stage's layers
 
 	const work = mkdtempSync(join(tmpdir(), "tern-sandbox-"));
 	const probeDir = join(work, "probe");
@@ -65,5 +108,8 @@ export default function setup(project: TestProject): () => void {
 
 	project.provide("probeDir", probeDir);
 	project.provide("noLandlockSeccomp", noLandlockSeccomp);
-	return () => rmSync(work, { recursive: true, force: true });
+	return () => {
+		rmSync(work, { recursive: true, force: true });
+		removeReplaced(before);
+	};
 }

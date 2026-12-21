@@ -70,6 +70,14 @@ export interface BuiltModels {
 	 * refuse) and a sink for their warnings.
 	 */
 	attach(ledger: SpendLedger, warn: (message: string) => void): void;
+	/** Each provider's latest request since start, by provider name. */
+	providers(): ReadonlyMap<string, ProviderSeen>;
+}
+
+/** How a provider's latest request ended: `failure` is undefined when it answered. */
+export interface ProviderSeen {
+	readonly at: number;
+	readonly failure: string | undefined;
 }
 
 /**
@@ -241,7 +249,9 @@ function referencedModels(config: LoadedConfig): Map<string, string> {
 export function buildModels(
 	config: LoadedConfig,
 	env: NodeJS.ProcessEnv = process.env,
+	now: () => number = Date.now,
 ): BuiltModels {
+	const seen = new Map<string, ProviderSeen>();
 	const problems: string[] = [];
 	const warnings: string[] = [];
 	const models = createModels();
@@ -312,6 +322,7 @@ export function buildModels(
 		dailyUsdGlobal: config.main.budgets.dailyUsdGlobal,
 		ledger: () => ledger,
 		warn: (message) => warn(message),
+		observe: (provider, failure) => seen.set(provider, { at: now(), failure }),
 	});
 	models.setProvider(chain);
 	for (const m of chain.getModels()) {
@@ -337,5 +348,6 @@ export function buildModels(
 			ledger = attached;
 			warn = log;
 		},
+		providers: () => seen,
 	};
 }

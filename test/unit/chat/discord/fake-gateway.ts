@@ -98,6 +98,32 @@ export function fakeGateway() {
 			}
 			throw new Error(`no button ${label} for ${prompt}`);
 		},
+		/** A user runs a slash command; the result records its private reply. */
+		command(call: {
+			userId: string;
+			name: string;
+			args?: string;
+			guildId?: string;
+			channelId?: string;
+			parentId?: string;
+		}) {
+			const result = { deferred: false, answers: [] as string[] };
+			handlers?.command({
+				id: `cmd${++next}`,
+				args: "",
+				guildId: undefined,
+				channelId: `dm-${call.userId}`,
+				parentId: undefined,
+				...call,
+				defer: async () => {
+					result.deferred = true;
+				},
+				answer: async (text) => {
+					result.answers.push(text);
+				},
+			});
+			return result;
+		},
 		/** Discord ended the connection. */
 		end() {
 			handlers?.closed();

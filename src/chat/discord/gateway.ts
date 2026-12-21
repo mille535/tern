@@ -3,16 +3,21 @@
 // fake. No other file imports discord.js.
 import {
 	ActionRowBuilder,
+	ApplicationIntegrationType,
 	AttachmentBuilder,
 	ButtonBuilder,
 	ButtonStyle,
+	type ChatInputCommandInteraction,
 	Client,
 	DiscordAPIError,
 	Events,
 	GatewayIntentBits,
 	type Interaction,
+	InteractionContextType,
 	type Message,
+	MessageFlags,
 	Partials,
+	SlashCommandBuilder,
 } from "discord.js";
 import type { Logger } from "../../core/log.js";
 import { PermanentSendError } from "../adapter.js";
@@ -55,9 +60,103 @@ export interface Outbound {
 	}[];
 }
 
+/** A slash command. `defer()` acknowledges it privately; `answer()` replaces that reply. */
+export interface CommandCall {
+	readonly id: string;
+	readonly name: string;
+	/** The command's one text option, or "". */
+	readonly args: string;
+	readonly userId: string;
+	/** Undefined in a DM. */
+	readonly guildId: string | undefined;
+	readonly channelId: string;
+	/** The channel a thread belongs to; undefined outside threads. */
+	readonly parentId: string | undefined;
+	defer(): Promise<void>;
+	answer(text: string): Promise<void>;
+}
+
+/** Tern's slash commands (CHAT-5, M1): name, description and an optional text option. */
+export const COMMANDS: readonly {
+	readonly name: string;
+	readonly description: string;
+	readonly option?: {
+		readonly name: string;
+		readonly description: string;
+		readonly required: boolean;
+	};
+}[] = [
+	{ name: "new", description: "Start a new conversation" },
+	{ name: "stop", description: "Stop the current answer" },
+	{
+		name: "steer",
+		description: "Change the current answer",
+		option: { name: "text", description: "What to change", required: true },
+	},
+	{
+		name: "profile",
+		description: "Show or change this conversation's profile (owners)",
+		option: {
+			name: "name",
+			description: "A profile name, or default",
+			required: false,
+		},
+	},
+	{ name: "model", description: "Show the models this conversation uses" },
+	{ name: "usage", description: "Show today's spend (owners)" },
+	{ name: "status", description: "Show how Tern is running (owners)" },
+];
+
+/** Registered globally, for servers and DMs with the bot (#43, Q5). */
+function commandData() {
+	return COMMANDS.map((c) => {
+		const builder = new SlashCommandBuilder()
+			.setName(c.name)
+			.setDescription(c.description)
+			.setContexts(InteractionContextType.Guild, InteractionContextType.BotDM)
+			.setIntegrationTypes(ApplicationIntegrationType.GuildInstall);
+		const { option } = c;
+		if (option !== undefined) {
+			builder.addStringOption((o) =>
+				o
+					.setName(option.name)
+					.setDescription(option.description)
+					.setRequired(option.required),
+			);
+		}
+		return builder.toJSON();
+	});
+}
+
+function commandCall(interaction: ChatInputCommandInteraction): CommandCall {
+	const option = COMMANDS.find(
+		(c) => c.name === interaction.commandName,
+	)?.option;
+	const channel = interaction.channel;
+	return {
+		id: interaction.id,
+		name: interaction.commandName,
+		args:
+			option === undefined
+				? ""
+				: (interaction.options.getString(option.name) ?? ""),
+		userId: interaction.user.id,
+		guildId: interaction.guildId ?? undefined,
+		channelId: interaction.channelId,
+		parentId: channel?.isThread() ? (channel.parentId ?? undefined) : undefined,
+		defer: async () => {
+			await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+		},
+		answer: async (text) => {
+			await interaction.editReply({ content: text });
+		},
+	};
+}
+
 export interface GatewayHandlers {
 	message(message: Inbound): void;
 	press(press: Press): void;
+	command(call: CommandCall): void;
 	/** The connection ended for good (not a reconnect). */
 	closed(): void;
 }
@@ -145,6 +244,10 @@ export function discordGateway(options: {
 				});
 			});
 			client.on(Events.InteractionCreate, (interaction: Interaction) => {
+				if (interaction.isChatInputCommand()) {
+					handlers.command(commandCall(interaction));
+					return;
+				}
 				if (!interaction.isButton()) return;
 				handlers.press({
 					customId: interaction.customId,
@@ -161,7 +264,17 @@ export function discordGateway(options: {
 			);
 			client.on(Events.Invalidated, () => handlers.closed());
 			const ready = new Promise<void>((resolve) =>
-				client.once(Events.ClientReady, () => resolve()),
+				client.once(Events.ClientReady, async (c) => {
+					// A failed registration leaves the text commands working.
+					await c.application.commands
+						.set(commandData())
+						.catch((error: unknown) =>
+							options.log.warn("discord commands not registered", {
+								error: error instanceof Error ? error.name : "unknown",
+							}),
+						);
+					resolve();
+				}),
 			);
 			try {
 				await client.login(options.token());

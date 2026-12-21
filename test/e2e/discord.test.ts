@@ -1,6 +1,12 @@
 // `tern start` on Discord end to end: a fake gateway in place of discord.js, a
 // stub provider, the real CLI, config and store (CHAT-1, CHAT-2).
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -75,6 +81,11 @@ function start(config: string, fake: ReturnType<typeof fakeGateway>) {
 			signal = handler;
 		},
 		exit: () => {},
+		landlock: async () => ({
+			available: true,
+			abi: 7,
+			detail: "Landlock ABI v7",
+		}),
 		discordGateway: (options) => {
 			seen.token = options.token();
 			seen.intents = options.intents;
@@ -126,6 +137,32 @@ describe("tern start on Discord", () => {
 		expect(fake.gateway.closed).toBe(true);
 		expect(t.out()).not.toContain(TOKEN);
 		expect(t.out()).not.toContain("Hello from the stub.");
+	});
+
+	it("answers /status privately with the version, and no token", async () => {
+		const stub = await startStub(
+			join(import.meta.dirname, "fixtures/chat"),
+			[],
+		);
+		cleanup.push(() => stub.close());
+		const fake = fakeGateway();
+		const t = start(await install(stub), fake);
+		await t.until(
+			() => t.out().includes('"msg":"discord connected"'),
+			"discord connected",
+		);
+		const result = fake.command({ userId: OWNER, name: "status" });
+		await t.until(() => result.answers.length > 0, "the /status reply");
+		const { version } = JSON.parse(
+			readFileSync(join(import.meta.dirname, "../../package.json"), "utf8"),
+		) as { version: string };
+		expect(result.deferred).toBe(true);
+		expect(result.answers[0]).toContain(`Tern ${version}, up `);
+		expect(result.answers[0]).toContain("Sandbox: local (Landlock ABI 7)");
+		expect(result.answers[0]).not.toContain(TOKEN);
+		expect(fake.seen(`dm-${OWNER}`)).toBe("");
+		t.stop();
+		expect(await t.code).toBe(0);
 	});
 
 	it("exits 1 when Discord cannot connect, without the token in the log", async () => {

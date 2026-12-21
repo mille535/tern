@@ -89,12 +89,14 @@ function setup(
 		dailyUsd: options.dailyUsd ?? 5,
 	};
 	const warnings: string[] = [];
+	const observed: [string, string | undefined][] = [];
 	const provider = chainProvider({
 		models,
 		chains: [chain],
 		dailyUsdGlobal: options.global ?? 10,
 		ledger: () => (options.ledger === false ? undefined : ledger),
 		warn: (message) => warnings.push(message),
+		observe: (provider, failure) => observed.push([provider, failure]),
 	});
 	models.setProvider(provider);
 	const model = provider.getModels()[0];
@@ -111,7 +113,7 @@ function setup(
 		for await (const e of events) types.push(e.type);
 		return { message: await events.result(), types };
 	};
-	return { cloud, backup, local, model, ask, added, spent, warnings };
+	return { cloud, backup, local, model, ask, added, spent, warnings, observed };
 }
 
 const fail = (text: string, content = "") =>
@@ -143,6 +145,19 @@ describe("chainProvider", () => {
 		expect(backup.state.callCount).toBe(0);
 		// Once, with the answer's cost (the faux provider's is 0; e2e covers real costs).
 		expect(added).toEqual([message.usage.cost.total]);
+	});
+
+	it("tells the observer how each member's request ended, for /status", async () => {
+		const { cloud, backup, local, ask, observed } = setup();
+		cloud.setResponses([fail("503 service unavailable")]);
+		backup.setResponses([fail("")]);
+		local.setResponses([fauxAssistantMessage("from local")]);
+		await ask();
+		expect(observed).toEqual([
+			["cloud", "503 service unavailable"],
+			["backup", "error"],
+			["local", undefined],
+		]);
 	});
 
 	it("falls back across providers when a model fails before any output", async () => {

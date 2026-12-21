@@ -91,6 +91,11 @@ export function cliAdapter(options: CliOptions): ChatAdapter {
 			write(text);
 			open = id;
 		},
+		// The CLI sends no command events: typed commands are messages.
+		async reply(_id, text) {
+			close();
+			write(`${text}\n`);
+		},
 		// Printed text stays printed; the message is only forgotten.
 		async remove(r, id) {
 			check(r);

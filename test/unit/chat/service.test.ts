@@ -684,3 +684,80 @@ describe("routes opened by their first message (CHAT-2)", () => {
 		expect((await routeOf(harness))?.profile).toBe("researcher");
 	});
 });
+
+describe("/profile choices (#43, Q2)", () => {
+	const setupWith = (configured: () => string, file?: string) =>
+		setup({
+			open: false,
+			...(file === undefined ? {} : { file }),
+			chat: { profileFor: (r) => (r === ROUTE ? configured() : undefined) },
+		});
+
+	it("keeps a choice through /new, until /profile default", async () => {
+		const { adapter, harness } = await setupWith(() => "assistant");
+		expect(await adapter.command(ROUTE, "profile", "researcher")).toEqual([
+			"Started a new conversation on the researcher profile.",
+		]);
+		expect(await routeOf(harness)).toMatchObject({
+			profile: "researcher",
+			chosen: { profile: "researcher", base: "assistant" },
+		});
+		await adapter.command(ROUTE, "new");
+		expect((await routeOf(harness))?.profile).toBe("researcher");
+		await adapter.command(ROUTE, "profile", "default");
+		const route = await routeOf(harness);
+		expect(route?.profile).toBe("assistant");
+		expect(route?.chosen).toBeUndefined();
+	});
+
+	it("keeps a choice across a restart", async () => {
+		const first = await setupWith(() => "assistant");
+		await first.adapter.command(ROUTE, "profile", "researcher");
+		await first.close();
+		const again = await setupWith(() => "assistant", first.file);
+		again.faux.setResponses([fauxAssistantMessage("Still researcher.")]);
+		await again.adapter.say(ROUTE, "hello");
+		await again.adapter.waitFor("Still researcher.");
+		expect((await routeOf(again.harness))?.profile).toBe("researcher");
+		expect(again.adapter.visible()).not.toContain("Started a new conversation");
+	});
+
+	it("lets a config change of the channel's profile win over a choice", async () => {
+		let configured = "assistant";
+		const { adapter, faux, harness } = await setupWith(() => configured);
+		await adapter.command(ROUTE, "profile", "researcher");
+		faux.setResponses([
+			fauxAssistantMessage("One."),
+			fauxAssistantMessage("Back."),
+		]);
+		// The config now names the chosen profile itself: the choice is spent.
+		configured = "researcher";
+		await adapter.say(ROUTE, "one");
+		await adapter.waitFor("One.");
+		// Moving the config back to the old profile does not revive the choice.
+		configured = "assistant";
+		await adapter.say(ROUTE, "two");
+		await adapter.waitFor("Back.");
+		expect(adapter.visible()).toContain(
+			"Started a new conversation (this channel now uses the assistant profile).",
+		);
+		const route = await routeOf(harness);
+		expect(route?.profile).toBe("assistant");
+		expect(route?.chosen).toBeUndefined();
+	});
+
+	it("takes typed commands from the sender, so a non-owner cannot change the profile", async () => {
+		const { adapter, harness } = await setupWith(() => "assistant");
+		await adapter.say(ROUTE, "/profile researcher", {
+			id: "guest",
+			owner: false,
+		});
+		expect(adapter.visible()).toContain(
+			"Only an owner can change the profile.",
+		);
+		await adapter.say(ROUTE, "/profile researcher");
+		expect((await routeOf(harness))?.profile).toBe("researcher");
+		await adapter.say(ROUTE, "/status");
+		expect(adapter.visible()).toContain("/status is not available here.");
+	});
+});

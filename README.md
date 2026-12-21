@@ -60,9 +60,19 @@ node dist/bin/tern.js chat --config config/tern.yaml --profile assistant
 ```
 
 `tern chat` runs Tern with a chat in the terminal; logs go to stderr. A status line shows
-what Tern is doing ("Thinking…", "Running `tool`…"), then the whole answer appears. A message sent while Tern is still answering is answered next, `/steer
-<text>` changes the current answer, `/stop` stops it and `/new` starts a fresh
-conversation. The conversation survives restarts, and an answer cut off by a crash
+what Tern is doing ("Thinking…", "Running `tool`…"), then the whole answer appears. A message sent while Tern is still answering is answered next. Commands:
+
+| Command | What it does | Who |
+| --- | --- | --- |
+| `/new` | Starts a fresh conversation | anyone allowed |
+| `/stop` | Stops the current answer | anyone allowed |
+| `/steer <text>` | Changes the current answer | anyone allowed |
+| `/model` | Shows the profile's models and which one answered last | anyone allowed |
+| `/profile [name\|default]` | Shows the profiles; with a name, switches this conversation to it | owners, to switch |
+| `/usage` | Today's spend, and this conversation's tokens and cost | owners |
+| `/status` | Version, uptime, sandbox, provider results and budget left | owners |
+
+In Discord they are slash commands, answered only to you; in `tern chat` type them with a `/`. The conversation survives restarts, and an answer cut off by a crash
 finishes when `tern chat` starts again. Each tool call follows the profile's `tools` policy:
 allowed calls run, denied and unlisted ones are refused, and calls that need approval appear
 as a yes/no question.

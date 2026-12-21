@@ -164,6 +164,24 @@ describe("buildModels", () => {
 		]);
 	});
 
+	it("prices cached tokens only when configured", () => {
+		const main = MAIN.replace(
+			"        cost: { input: 0, output: 0 }\n",
+			"        cost: { input: 0, output: 0 }\n      - id: cached\n        contextWindow: 8192\n        cost: { input: 0, output: 0, cacheRead: 0.5, cacheWrite: 1.25 }\n",
+		);
+		const built = buildModels(load(main).config, ENV);
+		expect(built.model("local/cached").cost).toEqual({
+			input: 0,
+			output: 0,
+			cacheRead: 0.5,
+			cacheWrite: 1.25,
+		});
+		expect(built.model("local/small").cost).toMatchObject({
+			cacheRead: 0,
+			cacheWrite: 0,
+		});
+	});
+
 	it("derives compaction overrides for small referenced models only", () => {
 		const { config } = load();
 		expect(buildModels(config, ENV).compaction).toEqual({
@@ -246,6 +264,9 @@ describe("profile chains", () => {
 				`  gpt:\n    type: openai\n    models:\n      - id: gpt-4o-mini\n        contextWindow: 128000\n        cost: ${cost}\n`,
 			);
 		expect(() => load(listed("{ input: 0, output: 0 }"))).not.toThrow();
+		expect(() => load(listed("{ input: 0, output: 0, cacheRead: 1 }"))).toThrow(
+			"prices its own models",
+		);
 		expect(() => load(listed("{ input: 1, output: 0 }"))).toThrow(
 			"tern.yaml /providers/gpt/models/0/cost: openai prices its own models; only cost: { input: 0, output: 0 } (marking a free model) is allowed",
 		);

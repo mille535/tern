@@ -10,7 +10,7 @@ import {
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { describe, expect, it } from "vitest";
 import { type Chain, chainProvider } from "../../../src/core/chain.js";
-import type { SpendLedger } from "../../../src/core/spend.js";
+import type { Attempt, SpendLedger } from "../../../src/core/spend.js";
 
 const PAID = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
 const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -25,6 +25,8 @@ function setup(
 		paidOnly?: boolean;
 		/** What the free local model reports each answer cost. */
 		localCharges?: number;
+		/** Free models the ledger already knows reported a cost. */
+		charged?: string[];
 	} = {},
 ) {
 	const models = createModels();
@@ -71,10 +73,16 @@ function setup(
 	);
 	const spent = { profile: options.spent ?? 0, total: options.spent ?? 0 };
 	const added: number[] = [];
+	const attempts: Attempt[] = [];
+	const charged = new Set(options.charged ?? []);
 	const ledger: SpendLedger = {
 		today: () => ({ ...spent }),
-		add: async (_profile, usd) => {
+		charged: (model) => charged.has(model),
+		add: async (_profile, attempt) => {
+			const usd = attempt.usage.cost.total;
+			attempts.push(attempt);
 			added.push(usd);
+			if (attempt.charged) charged.add(attempt.model);
 			spent.profile += usd;
 			spent.total += usd;
 		},
@@ -113,7 +121,18 @@ function setup(
 		for await (const e of events) types.push(e.type);
 		return { message: await events.result(), types };
 	};
-	return { cloud, backup, local, model, ask, added, spent, warnings, observed };
+	return {
+		cloud,
+		backup,
+		local,
+		model,
+		ask,
+		added,
+		attempts,
+		spent,
+		warnings,
+		observed,
+	};
 }
 
 const fail = (text: string, content = "") =>
@@ -258,12 +277,47 @@ describe("chainProvider", () => {
 		expect(added).toEqual([0.002]);
 		expect(spent.profile).toBeCloseTo(1.002, 12);
 		expect(warnings).toEqual([
-			"local/small is marked free but reported a cost of $0.002000; budgets now treat it as paid until Tern restarts. Remove its zero cost from the config if it is not free.",
+			"local/small is marked free but reported a cost of $0.002000; budgets treat it as paid from now on. Remove its zero cost from the config if it is not free.",
 		]);
 		// Over budget and now paid: nothing is left to run.
 		const { message } = await ask();
 		expect(message.errorMessage).toMatch(/^Daily budget reached/);
 		expect(local.state.callCount).toBe(1);
+	});
+
+	it("records every attempt with its model and tokens, marking the ones that failed", async () => {
+		const { cloud, local, ask, attempts } = setup();
+		cloud.setResponses([fail("503 service unavailable")]);
+		local.setResponses([fauxAssistantMessage("from local")]);
+		const { message } = await ask();
+		expect(attempts.map((a) => [a.model, a.failed, a.charged])).toEqual([
+			["cloud/big", true, undefined],
+			["backup/mid", true, undefined],
+			["local/small", false, undefined],
+		]);
+		expect(attempts[2]?.usage).toEqual(message.usage);
+	});
+
+	it("marks the attempt that shows a free model charges, once", async () => {
+		const { local, ask, attempts } = setup({ localCharges: 0.002 });
+		local.setResponses([fauxAssistantMessage("a"), fauxAssistantMessage("b")]);
+		await ask();
+		await ask();
+		expect(
+			attempts.filter((a) => a.model === "local/small").map((a) => a.charged),
+		).toEqual([true, undefined]);
+	});
+
+	it("keeps a free model the ledger knows charges paid, as after a restart (#24)", async () => {
+		const { local, ask, warnings } = setup({
+			dailyUsd: 1,
+			spent: 1,
+			charged: ["local/small"],
+		});
+		const { message } = await ask();
+		expect(message.errorMessage).toMatch(/^Daily budget reached/);
+		expect(local.state.callCount).toBe(0);
+		expect(warnings).toEqual([]);
 	});
 
 	it("refuses every request until the ledger is attached", async () => {

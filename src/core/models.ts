@@ -129,8 +129,8 @@ function compatibleModel(
 		cost: {
 			input: m.cost?.input ?? 0,
 			output: m.cost?.output ?? 0,
-			cacheRead: 0,
-			cacheWrite: 0,
+			cacheRead: m.cost?.cacheRead ?? 0,
+			cacheWrite: m.cost?.cacheWrite ?? 0,
 		},
 		contextWindow: m.contextWindow,
 		maxTokens: m.maxOutputTokens ?? Math.min(16384, m.contextWindow),
@@ -305,7 +305,10 @@ export function buildModels(
 		// they pick), so a catalog model is free only when the config says so.
 		const free =
 			entry?.type === "openai-compatible"
-				? model.cost.input === 0 && model.cost.output === 0
+				? model.cost.input === 0 &&
+					model.cost.output === 0 &&
+					model.cost.cacheRead === 0 &&
+					model.cost.cacheWrite === 0
 				: listed?.cost?.input === 0 && listed.cost.output === 0;
 		return { model, paid: !free };
 	};

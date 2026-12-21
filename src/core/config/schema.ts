@@ -79,7 +79,15 @@ export const MainConfigSchema = obj({
 						maxOutputTokens: opt(positive),
 						supportsImages: opt(bool()),
 						// USD per million tokens, openai-compatible only; 0 for a free or local model.
-						cost: opt(obj({ input: nonNegative, output: nonNegative })),
+						// Cached tokens are priced only when the provider bills them (default 0).
+						cost: opt(
+							obj({
+								input: nonNegative,
+								output: nonNegative,
+								cacheRead: opt(nonNegative),
+								cacheWrite: opt(nonNegative),
+							}),
+						),
 					}),
 				),
 			),

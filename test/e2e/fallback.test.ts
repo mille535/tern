@@ -122,6 +122,23 @@ describe("a profile with an OpenRouter primary and a local fallback", () => {
 		);
 	});
 
+	it("counts a local model priced only for cached tokens as paid", async () => {
+		const cloud = await stub("openrouter", []);
+		const local = await stub("openai-compatible", []);
+		const asked = await ask(
+			providers(cloud, local).replace(
+				"cost: { input: 0, output: 0 }",
+				"cost: { input: 0, output: 0, cacheRead: 0.1 }",
+			),
+			"local/local-model",
+			ENV,
+			"budget:\n  dailyUsd: 0\n",
+		);
+		expect(asked.status).toBe("unanswered");
+		expect(asked.failure).toMatch(/^Daily budget reached/);
+		expect(local.requests).toHaveLength(0);
+	});
+
 	it("ends the run with a budget error, without retrying, when only paid models are left", async () => {
 		const cloud = await stub("openrouter", []);
 		const local = await stub("openai-compatible", []);

@@ -66,6 +66,7 @@ providers:
   #       supportsImages: false
   #       # USD per million tokens. Without it the model counts as free, budgets
   #       # cannot limit it, and every start warns; use 0 for a local model.
+  #       # Add cacheRead and cacheWrite when the provider bills cached tokens.
   #       cost: { input: 0, output: 0 }
   # Claude consumer plans (Free/Pro/Max) cannot be used: Anthropic models need
   # a Claude Platform API key (MODEL-6).

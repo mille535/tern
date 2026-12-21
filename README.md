@@ -69,6 +69,32 @@ as a yes/no question.
 Like `tern start` it takes the data directory lock, so it cannot run beside a running
 `tern start` on the same data directory; use a separate config for that.
 
+### Running on Discord
+
+With a `discord` section in `tern.yaml`, `tern start` runs Tern as a Discord bot.
+
+1. Create an application and its bot in the Discord Developer Portal. Copy the bot
+   token into `TERN_DISCORD_TOKEN`, or into a file named by `TERN_DISCORD_TOKEN_FILE` or
+   `discord.tokenFile`. It is never logged.
+2. If any channel has `freeResponse: true`, turn on the bot's **Message Content Intent**:
+   without a mention Discord sends the bot no message text otherwise. DMs and messages that
+   mention the bot need no privileged intent.
+3. Invite the bot to your server with the `bot` scope and the permissions to view
+   channels, send messages, send messages in threads, read message history and attach files.
+4. List the users in `discord.ownerIds` (who may also approve tool calls) and
+   `discord.allowedUserIds`, set `discord.dm.enabled`, and list each guild's channels with
+   their profile. Use Discord's Developer Mode to copy IDs.
+
+Tern ignores everyone else, and every other server and channel. Each DM, thread, and user
+in a shared channel gets its own conversation (or one per channel with
+`sessions.perUserInSharedChannels: false`). Channels without `freeResponse` answer only
+when Tern is mentioned; their threads need no mention. A conversation starts afresh, with
+a notice, after `sessions.idleResetHours` without messages, once compaction no longer keeps
+its context under `sessions.resetAtContextFraction` of the model's window, or when the
+channel's profile changes. Each user may send 15 messages a minute. Approval requests appear
+as buttons that only owners can answer. If Discord rejects the login or ends the session,
+`tern start` exits with status 1, so a restart policy reconnects it.
+
 ### Running in a container
 
 ```bash

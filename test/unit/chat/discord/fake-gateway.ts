@@ -49,9 +49,12 @@ export function fakeGateway() {
 		/** A user posts a message. */
 		say(message: Partial<Inbound> & Pick<Inbound, "authorId" | "content">) {
 			handlers?.message({
+				id: `in${++next}`,
 				fromBot: false,
 				guildId: undefined,
 				channelId: `dm-${message.authorId}`,
+				parentId: undefined,
+				mentioned: false,
 				...message,
 			});
 		},

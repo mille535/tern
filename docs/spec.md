@@ -113,7 +113,7 @@ Each feature ships as a pi durable extension and has numbered requirements so is
 ### Chat interface (Discord first)
 
 - **CHAT-1** Must connect to Discord as a bot (discord.js v14, Gateway intents limited to what is needed). Tern asks for `Guilds`, `GuildMessages` and `DirectMessages`; the privileged `MessageContent` intent only when some channel is free-response, since Discord sends the content of DMs and of messages that mention the bot without it.
-- **CHAT-2** Must map each DM, each thread, and each user within a shared channel to its own durable conversation. Server channels answer only on @mention unless the channel is marked free-response.
+- **CHAT-2** Must map each DM, each thread, and each user within a shared channel to its own durable conversation. Server channels answer only on @mention unless the channel is marked free-response. Routes are `discord:dm:<user>`, `discord:channel:<channel>:user:<user>` (or `discord:channel:<channel>` with `sessions.perUserInSharedChannels: false`) and `discord:channel:<channel>:thread:<thread>`; a thread takes its channel's profile and needs no mention, and answers on a per-user route reply to that user's message. A route opens on its first message. When the configured profile of a route changes, its next message starts a new conversation on the new profile, with a one-line notice, as the session boundaries below do.
 - **CHAT-3** Must queue messages to a busy conversation as follow-ups, and support “steer” for a message that should change the current run.
 - **CHAT-4** Must stream progress by editing one status message (tool in use, subagents running), then post the answer. Long answers split at 2,000 characters or go as a Markdown attachment.
 - **CHAT-5** Must provide slash commands: `/new`, `/stop`, `/profile`, `/model`, `/cron`, `/tasks`, `/memory`, `/skills`, `/usage`, `/status`.
@@ -287,7 +287,7 @@ The agent holds the secrets and the state; confined tool processes in the same c
 ### Message flow
 
 1. Discord delivers a message; the adapter drops it unless the sender, guild and channel pass the allowlist.
-2. The router finds or creates the conversation for the route and, in one commit, admits the input (`whenBusy: "follow-up"`) and records the route.
+2. The router finds or creates the conversation for the route and, in one commit, admits the input (`whenBusy: "follow-up"`) and records the route, with its profile binding and the time of the message. A new conversation is created just before that commit, since pi durable cannot create one inside a commit; a crash between them leaves only an unused, empty conversation.
 3. The generation task builds the prompt from sections (persona, core memory snapshot, skill index, task summary) and calls the profile’s model through pi-ai.
 4. Tool calls run as durable tool tasks. The policy hook allows, denies or parks the call for approval. Allowed calls execute in the profile’s sandbox: a Landlock-confined child process, or a runner through pi-env.
 5. A watch on the conversation edits the Discord status message as tools run; the final answer is posted by a `tern.deliver` task that retries until Discord accepts it.
@@ -365,7 +365,7 @@ All limits are configurable per profile; the numbers above are defaults.
 
 ### Session boundaries
 
-A chat conversation resets to a short handoff note when any of these happens: the user runs `/new`, the conversation is idle for 6 hours (configurable), or its context passes 60% of the model’s window after compaction. At each boundary:
+A chat conversation resets to a short handoff note when any of these happens: the user runs `/new`, the conversation is idle for 6 hours (configurable), or its context passes 60% of the model’s window after compaction. The idle and context checks run when the next message arrives, which then opens a new conversation with a one-line notice such as “Started a new conversation (idle for 6 hours).” The context check counts the newest request after a compaction, so a conversation that has never compacted is left to compaction. Until memory extraction lands (MEM-6) the new conversation starts without a handoff. At each boundary:
 
 1. A `tern.extract-memory` task reviews the closing segment with the profile’s side model, capped at a token budget, and proposes adds or patches.
 2. Proposals pass the safety scan, then apply directly or wait in `/memory pending`, per the profile’s `memory.approval` setting.

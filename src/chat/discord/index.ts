@@ -3,7 +3,10 @@
 // unless its author is an owner or allowed user and it comes from an enabled DM
 // or a configured guild channel. Drops are logged without content. Approval
 // requests are buttons; a press counts as an owner's only for discord.ownerIds.
-// Routes: `discord:dm:<user>` and `discord:channel:<id>`; #40 adds the rest.
+// Routes (CHAT-2): `discord:dm:<user>`; `discord:channel:<id>`, or
+// `discord:channel:<id>:user:<user>` with per-user sessions in shared channels;
+// and `discord:channel:<parent>:thread:<id>`. A channel that is not free-response
+// takes only messages that mention Tern; its threads need no mention.
 import { randomUUID } from "node:crypto";
 import type { Logger } from "../../core/log.js";
 import type { ChatAdapter, ChatEvent } from "../adapter.js";
@@ -13,11 +16,61 @@ import type { DiscordGateway, Inbound, Press } from "./gateway.js";
 export interface DiscordAccess {
 	readonly ownerIds: readonly string[];
 	readonly allowedUserIds: readonly string[];
-	readonly dm: { readonly enabled: boolean };
+	readonly dm: {
+		readonly enabled: boolean;
+		readonly profile?: string | undefined;
+	};
 	readonly guilds: readonly {
 		readonly id: string;
-		readonly channels: readonly { readonly id: string }[];
+		readonly channels: readonly {
+			readonly id: string;
+			readonly profile: string;
+			readonly freeResponse: boolean;
+		}[];
 	}[];
+	readonly sessions: { readonly perUserInSharedChannels: boolean };
+}
+
+/** The profile a route's conversations use, or undefined for a route Tern does not serve. */
+export function discordProfile(
+	access: DiscordAccess,
+	defaultProfile: string,
+): (route: string) => string | undefined {
+	const channels = new Map(
+		access.guilds.flatMap((g) =>
+			g.channels.map((c) => [c.id, c.profile] as const),
+		),
+	);
+	return (route) => {
+		const parts = parseRoute(route);
+		if (parts === undefined) return undefined;
+		if (parts.kind === "dm") return access.dm.profile ?? defaultProfile;
+		return channels.get(parts.channel);
+	};
+}
+
+type RouteParts =
+	| { kind: "dm"; user: string }
+	| { kind: "channel"; channel: string; target: string; user?: string };
+
+function parseRoute(route: string): RouteParts | undefined {
+	const [platform, kind, id, sub, subId, ...rest] = route.split(":");
+	if (
+		platform !== "discord" ||
+		id === undefined ||
+		id === "" ||
+		rest.length > 0
+	) {
+		return undefined;
+	}
+	if (kind === "dm" && sub === undefined) return { kind: "dm", user: id };
+	if (kind !== "channel") return undefined;
+	if (sub === undefined) return { kind: "channel", channel: id, target: id };
+	if (subId === undefined || subId === "") return undefined;
+	if (sub === "thread") return { kind: "channel", channel: id, target: subId };
+	if (sub === "user")
+		return { kind: "channel", channel: id, target: id, user: subId };
+	return undefined;
 }
 
 /** Per user, owners included (#39, Q2): fixed in v1. */
@@ -40,8 +93,14 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 	const owners = new Set(access.ownerIds);
 	const allowed = new Set([...access.ownerIds, ...access.allowedUserIds]);
 	const channels = new Map(
-		access.guilds.flatMap((g) => g.channels.map((c) => [c.id, g.id] as const)),
+		access.guilds.flatMap((g) =>
+			g.channels.map(
+				(c) => [c.id, { guild: g.id, freeResponse: c.freeResponse }] as const,
+			),
+		),
 	);
+	/** The latest message id per per-user route, which answers reply to. */
+	const latest = new Map<string, string>();
 	/** Message ids this adapter sent, per route, so edits of others are refused. */
 	const sent = new Map<string, Set<string>>();
 	/** Open prompts: id → route and choices. */
@@ -69,13 +128,30 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 			channel: message.guildId === undefined ? undefined : message.channelId,
 		});
 
-	const routeOf = (message: Inbound): string | undefined => {
+	/** The message's route, or why it has none. */
+	const routeOf = (
+		message: Inbound,
+	): { route: string } | { reason: string } => {
 		if (message.guildId === undefined) {
-			return access.dm.enabled ? `discord:dm:${message.authorId}` : undefined;
+			return access.dm.enabled
+				? { route: `discord:dm:${message.authorId}` }
+				: { reason: "dm" };
 		}
-		return channels.get(message.channelId) === message.guildId
-			? `discord:channel:${message.channelId}`
-			: undefined;
+		const channelId = message.parentId ?? message.channelId;
+		const channel = channels.get(channelId);
+		if (channel?.guild !== message.guildId) return { reason: "channel" };
+		if (message.parentId !== undefined) {
+			return {
+				route: `discord:channel:${channelId}:thread:${message.channelId}`,
+			};
+		}
+		if (!channel.freeResponse && !message.mentioned)
+			return { reason: "not mentioned" };
+		return {
+			route: access.sessions.perUserInSharedChannels
+				? `discord:channel:${channelId}:user:${message.authorId}`
+				: `discord:channel:${channelId}`,
+		};
 	};
 
 	/** True when the user is within the limit; records the message. */
@@ -94,19 +170,20 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 	};
 
 	const channelOf = async (route: string): Promise<string> => {
-		const [platform, kind, id] = route.split(":");
-		if (platform !== "discord" || id === undefined) {
-			throw new Error(`not a Discord route: ${route}`);
-		}
-		if (kind === "channel") return id;
-		if (kind === "dm") {
-			const known = dms.get(id);
-			if (known !== undefined) return known;
-			const channel = await gateway.dmChannel(id);
-			dms.set(id, channel);
-			return channel;
-		}
-		throw new Error(`not a Discord route: ${route}`);
+		const parts = parseRoute(route);
+		if (parts === undefined) throw new Error(`not a Discord route: ${route}`);
+		if (parts.kind === "channel") return parts.target;
+		const known = dms.get(parts.user);
+		if (known !== undefined) return known;
+		const channel = await gateway.dmChannel(parts.user);
+		dms.set(parts.user, channel);
+		return channel;
+	};
+	/** On a per-user route in a shared channel, answers reply to the user's latest message. */
+	const reply = (route: string) => {
+		const id =
+			parseRoute(route)?.kind === "channel" ? latest.get(route) : undefined;
+		return id === undefined ? {} : { replyTo: id };
 	};
 
 	const deliver = (event: ChatEvent) => {
@@ -121,10 +198,9 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 	const onMessage = (message: Inbound) => {
 		if (message.fromBot) return drop("bot", message);
 		if (!allowed.has(message.authorId)) return drop("user", message);
-		const route = routeOf(message);
-		if (route === undefined) {
-			return drop(message.guildId === undefined ? "dm" : "channel", message);
-		}
+		const routed = routeOf(message);
+		if ("reason" in routed) return drop(routed.reason, message);
+		const { route } = routed;
 		if (message.content.trim() === "") return drop("empty", message);
 		if (!admit(message.authorId)) {
 			drop("rate", message);
@@ -141,6 +217,7 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 			}
 			return;
 		}
+		if (route.includes(":user:")) latest.set(route, message.id);
 		deliver({
 			kind: "message",
 			route,
@@ -187,7 +264,10 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 		async send(route, text) {
 			return remember(
 				route,
-				await gateway.send(await channelOf(route), { content: text }),
+				await gateway.send(await channelOf(route), {
+					content: text,
+					...reply(route),
+				}),
 			);
 		},
 		async edit(route, id, text) {
@@ -199,7 +279,10 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 		async attach(route, name, bytes) {
 			return remember(
 				route,
-				await gateway.send(await channelOf(route), { file: { name, bytes } }),
+				await gateway.send(await channelOf(route), {
+					file: { name, bytes },
+					...reply(route),
+				}),
 			);
 		},
 		async ask(route, question, choices) {
@@ -207,6 +290,7 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 			prompts.set(prompt, { route, choices });
 			await gateway.send(await channelOf(route), {
 				content: question,
+				...reply(route),
 				buttons: choices.map((label, i) => ({
 					customId: `${PREFIX}:${prompt}:${i}`,
 					label,

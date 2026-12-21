@@ -15,7 +15,12 @@ import {
 	type Harness,
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
-import { type Chat, RoutesDoc, startChat } from "../../../src/chat/service.js";
+import {
+	type Chat,
+	type ChatOptions,
+	RoutesDoc,
+	startChat,
+} from "../../../src/chat/service.js";
 import { loadConfig } from "../../../src/core/config/index.js";
 import { compilePolicy } from "../../../src/core/config/policy.js";
 import {
@@ -82,10 +87,20 @@ afterEach(async () => {
 	deployed.length = 0;
 });
 
-async function setup(options: { file?: string; expiryMs?: number } = {}) {
+async function setup(
+	options: {
+		file?: string;
+		expiryMs?: number;
+		chat?: Partial<ChatOptions>;
+		/** Open ROUTE up front, as the CLI does (default true). */
+		open?: boolean;
+		compaction?: { keepRecentTokens: number };
+	} = {},
+) {
 	const dir = configDir({
 		"tern.yaml": MINIMAL_MAIN,
 		"profiles/assistant.yaml": PROFILE,
+		"profiles/researcher.yaml": PROFILE.replace("assistant", "researcher"),
 	});
 	const config = loadConfig(join(dir, "tern.yaml"), SECRET_ENV);
 	const faux = fauxProvider({ provider: "faux" });
@@ -112,14 +127,28 @@ async function setup(options: { file?: string; expiryMs?: number } = {}) {
 			defineExtension({ name: "test-tools", tools: [deploy] }),
 		],
 		onReport: () => {},
+		...(options.compaction ? { compaction: options.compaction } : {}),
 	});
 	const adapter = memoryAdapter();
+	// Counts the service's commits, for the one-commit admission.
+	let commits = 0;
+	const counted = new Proxy(durable.harness, {
+		get(target, key) {
+			const value = Reflect.get(target, key, target);
+			if (typeof value !== "function") return value;
+			return (...args: unknown[]) => {
+				if (key === "commit") commits += 1;
+				return value.apply(target, args);
+			};
+		},
+	});
 	const chat: Chat = startChat({
-		harness: durable.harness,
+		harness: counted,
 		adapter,
 		profiles: config.profiles,
 		model: () => ({ provider: "faux", modelId: faux.getModel().id }),
 		log: createLogger("error", () => {}),
+		...options.chat,
 	});
 	let closed = false;
 	const close = async () => {
@@ -129,8 +158,10 @@ async function setup(options: { file?: string; expiryMs?: number } = {}) {
 		await durable.close();
 	};
 	cleanup.push(close);
-	await chat.open(ROUTE, "assistant");
+	if (options.open ?? true) await chat.open(ROUTE, "assistant");
+	else await chat.started;
 	return {
+		commits: () => commits,
 		faux,
 		adapter,
 		chat,
@@ -422,5 +453,190 @@ describe("approval prompts", () => {
 		);
 		await second.adapter.waitFor("Deployed after restart.");
 		expect(deployed).toEqual([{ service: "web" }]);
+	});
+});
+
+describe("routes opened by their first message (CHAT-2)", () => {
+	const lazy = (
+		chat: Partial<ChatOptions>,
+		compaction?: { keepRecentTokens: number },
+	) =>
+		setup({
+			open: false,
+			...(compaction ? { compaction } : {}),
+			chat: {
+				profileFor: (r) => (r === ROUTE ? "assistant" : undefined),
+				...chat,
+			},
+		});
+	const conversationOf = async (harness: Harness) => {
+		const id = (await routeOf(harness))?.conversation;
+		return id === undefined
+			? undefined
+			: harness.conversation(id as never, CONTEXT);
+	};
+
+	it("opens a route on its first message, storing it, its binding and the message in one commit", async () => {
+		let time = 5_000;
+		const { faux, adapter, harness, commits } = await lazy({ now: () => time });
+		faux.setResponses([fauxAssistantMessage("First answer.")]);
+		await adapter.say(ROUTE, "first");
+		expect(commits()).toBe(1);
+		await adapter.waitFor("First answer.");
+		const route = await routeOf(harness);
+		expect(route).toMatchObject({ profile: "assistant", lastAt: 5_000 });
+		expect(
+			await harness.snapshot(Binding, route?.conversation as never, CONTEXT),
+		).toEqual({
+			profile: "assistant",
+		});
+		time = 6_000;
+		await adapter.say(ROUTE, "second");
+		expect(await routeOf(harness)).toMatchObject({ lastAt: 6_000 });
+	});
+
+	it("ignores events on routes it does not serve", async () => {
+		const { adapter, harness } = await lazy({});
+		await adapter.say("test:unknown", "hello");
+		await adapter.choose("test:unknown", "p1", "yes");
+		expect(adapter.visible()).toBe("");
+		expect((await harness.snapshot(RoutesDoc, CONTEXT))?.routes ?? {}).toEqual(
+			{},
+		);
+	});
+
+	it("opens a route on a first command without sending it to the model", async () => {
+		const { adapter, harness } = await lazy({});
+		await adapter.say(ROUTE, "/help");
+		expect(adapter.visible()).toContain("Commands:");
+		expect(await routeOf(harness)).toMatchObject({ profile: "assistant" });
+	});
+
+	it("keeps a route opened by a message across a restart", async () => {
+		const first = await lazy({});
+		first.faux.setResponses([fauxAssistantMessage("One.")]);
+		await first.adapter.say(ROUTE, "one");
+		await first.adapter.waitFor("One.");
+		const before = (await routeOf(first.harness))?.conversation;
+		await first.close();
+		const again = await setup({
+			file: first.file,
+			open: false,
+			chat: { profileFor: () => "assistant" },
+		});
+		again.faux.setResponses([fauxAssistantMessage("Two.")]);
+		await again.adapter.say(ROUTE, "two");
+		await again.adapter.waitFor("Two.");
+		expect((await routeOf(again.harness))?.conversation).toBe(before);
+	});
+
+	it("starts a new conversation after the idle time, and says so", async () => {
+		let time = 0;
+		const { faux, adapter, harness } = await lazy({
+			now: () => time,
+			resets: {
+				idleHours: 6,
+				contextFraction: 0.6,
+				contextWindow: () => 1_000_000,
+			},
+		});
+		faux.setResponses([
+			fauxAssistantMessage("One."),
+			fauxAssistantMessage("Two."),
+			fauxAssistantMessage("Three."),
+		]);
+		await adapter.say(ROUTE, "one");
+		await adapter.waitFor("One.");
+		const first = (await routeOf(harness))?.conversation;
+		time = 6 * 3_600_000 - 1;
+		await adapter.say(ROUTE, "two");
+		await adapter.waitFor("Two.");
+		expect((await routeOf(harness))?.conversation).toBe(first);
+		time += 6 * 3_600_000;
+		await adapter.say(ROUTE, "three");
+		await adapter.waitFor("Three.");
+		expect(adapter.visible()).toContain(
+			"Started a new conversation (idle for 6 hours).",
+		);
+		expect((await routeOf(harness))?.conversation).not.toBe(first);
+		const view = (await (
+			await conversationOf(harness)
+		)?.context(CONTEXT)) as unknown as {
+			messages: { role: string; content: unknown }[];
+		};
+		expect(userTexts(view)).toEqual(["three"]);
+	});
+
+	it("starts a new conversation once a request after compaction used most of the window", async () => {
+		const { faux, adapter, harness } = await lazy(
+			{
+				resets: {
+					idleHours: 6,
+					contextFraction: 0.6,
+					contextWindow: () => 100,
+				},
+			},
+			{ keepRecentTokens: 1 },
+		);
+		const long = "word ".repeat(200).trim();
+		faux.setResponses([
+			fauxAssistantMessage(long),
+			fauxAssistantMessage("Still here."),
+			fauxAssistantMessage("Summary."),
+			fauxAssistantMessage(`${long} again`),
+			fauxAssistantMessage("Fresh."),
+		]);
+		await adapter.say(ROUTE, "talk");
+		await adapter.waitFor(long);
+		const first = (await routeOf(harness))?.conversation;
+		// Before any compaction a full context is compaction's job, not a reset's.
+		await adapter.say(ROUTE, "more");
+		await adapter.waitFor("Still here.");
+		expect((await routeOf(harness))?.conversation).toBe(first);
+
+		const conversation = await conversationOf(harness);
+		const task = await conversation?.compact(undefined, CONTEXT);
+		await harness.waitForTask(task as never, CONTEXT);
+		await conversation?.waitForIdle(CONTEXT);
+		await adapter.say(ROUTE, "after compaction");
+		await adapter.waitFor(`${long} again`);
+		expect((await routeOf(harness))?.conversation).toBe(first);
+		await new Promise((r) => setTimeout(r, 100));
+
+		await adapter.say(ROUTE, "again");
+		await adapter.waitFor("Fresh.");
+		expect(adapter.visible()).toContain(
+			"Started a new conversation (the last one was nearly full).",
+		);
+		expect((await routeOf(harness))?.conversation).not.toBe(first);
+	});
+
+	it("starts a new conversation on the configured profile when it changed", async () => {
+		let profile = "assistant";
+		const { faux, adapter, harness } = await lazy({
+			profileFor: () => profile,
+		});
+		faux.setResponses([
+			fauxAssistantMessage("One."),
+			fauxAssistantMessage("Two."),
+			fauxAssistantMessage("Three."),
+		]);
+		await adapter.say(ROUTE, "one");
+		await adapter.waitFor("One.");
+		profile = "researcher";
+		await adapter.say(ROUTE, "two");
+		await adapter.waitFor("Two.");
+		expect(adapter.visible()).toContain(
+			"Started a new conversation (this channel now uses the researcher profile).",
+		);
+		const route = await routeOf(harness);
+		expect(route).toMatchObject({ profile: "researcher" });
+		expect(
+			await harness.snapshot(Binding, route?.conversation as never, CONTEXT),
+		).toEqual({
+			profile: "researcher",
+		});
+		await adapter.say(ROUTE, "/new");
+		expect((await routeOf(harness))?.profile).toBe("researcher");
 	});
 });

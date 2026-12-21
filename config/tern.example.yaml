@@ -36,9 +36,9 @@ discord:
           profile: researcher
           freeResponse: false
   sessions:
-    perUserInSharedChannels: true
-    idleResetHours: 6
-    resetAtContextFraction: 0.6
+    perUserInSharedChannels: true                # one conversation per user in shared channels
+    idleResetHours: 6                            # start afresh after this long without messages
+    resetAtContextFraction: 0.6                  # or once compaction can't keep context under this
 
 providers:
   # Reference cloud provider (MODEL-7). Models resolve from pi-ai's OpenRouter

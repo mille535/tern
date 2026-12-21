@@ -4,6 +4,7 @@ import { intentsFor } from "../../../../src/chat/discord/gateway.js";
 import {
 	type DiscordAccess,
 	discordAdapter,
+	discordProfile,
 	RATE_LIMIT,
 	SLOW_DOWN,
 } from "../../../../src/chat/discord/index.js";
@@ -17,12 +18,28 @@ const STRANGER = "100000000000000003";
 const GUILD = "200000000000000001";
 const CHANNEL = "300000000000000001";
 const OTHER_CHANNEL = "300000000000000002";
+const QUIET = "300000000000000003";
+const THREAD = "400000000000000001";
 
+/** CHANNEL answers every message; QUIET only mentions. One conversation per channel. */
 const ACCESS: DiscordAccess = {
 	ownerIds: [OWNER],
 	allowedUserIds: [FRIEND],
 	dm: { enabled: true },
-	guilds: [{ id: GUILD, channels: [{ id: CHANNEL }] }],
+	guilds: [
+		{
+			id: GUILD,
+			channels: [
+				{ id: CHANNEL, profile: "assistant", freeResponse: true },
+				{ id: QUIET, profile: "researcher", freeResponse: false },
+			],
+		},
+	],
+	sessions: { perUserInSharedChannels: false },
+};
+const PER_USER: DiscordAccess = {
+	...ACCESS,
+	sessions: { perUserInSharedChannels: true },
 };
 
 function make(access: DiscordAccess = ACCESS) {
@@ -156,6 +173,125 @@ describe("Discord allowlists", () => {
 		t.fake.say({ authorId: STRANGER, content: "secret plans" });
 		await settle();
 		expect(t.logs.join("")).not.toContain("secret plans");
+	});
+});
+
+describe("Discord routes", () => {
+	it("takes a message in a mention-only channel only when it mentions Tern", async () => {
+		const t = make();
+		await t.start();
+		t.fake.say({
+			authorId: OWNER,
+			content: "hi all",
+			guildId: GUILD,
+			channelId: QUIET,
+		});
+		await settle();
+		expect(t.events).toEqual([]);
+		expect(JSON.parse(t.logs.at(-1) ?? "{}")).toMatchObject({
+			reason: "not mentioned",
+		});
+		t.fake.say({
+			authorId: OWNER,
+			content: "summarise this",
+			guildId: GUILD,
+			channelId: QUIET,
+			mentioned: true,
+		});
+		await settle();
+		expect(t.events).toMatchObject([
+			{ route: `discord:channel:${QUIET}`, text: "summarise this" },
+		]);
+	});
+
+	it("routes a thread of a configured channel without a mention, and drops other threads", async () => {
+		const t = make();
+		await t.start();
+		t.fake.say({
+			authorId: FRIEND,
+			content: "more",
+			guildId: GUILD,
+			channelId: THREAD,
+			parentId: QUIET,
+		});
+		t.fake.say({
+			authorId: FRIEND,
+			content: "elsewhere",
+			guildId: GUILD,
+			channelId: "400000000000000002",
+			parentId: OTHER_CHANNEL,
+		});
+		await settle();
+		expect(t.events).toMatchObject([
+			{ route: `discord:channel:${QUIET}:thread:${THREAD}`, text: "more" },
+		]);
+		expect(JSON.parse(t.logs.at(-1) ?? "{}")).toMatchObject({
+			reason: "channel",
+		});
+		await t.adapter.send(`discord:channel:${QUIET}:thread:${THREAD}`, "answer");
+		expect(t.fake.seen(THREAD)).toBe("answer");
+	});
+
+	it("gives each user of a shared channel a route, and replies to their latest message", async () => {
+		const t = make(PER_USER);
+		await t.start();
+		t.fake.say({
+			authorId: OWNER,
+			content: "one",
+			guildId: GUILD,
+			channelId: CHANNEL,
+			id: "u1",
+		});
+		t.fake.say({
+			authorId: FRIEND,
+			content: "two",
+			guildId: GUILD,
+			channelId: CHANNEL,
+			id: "u2",
+		});
+		await settle();
+		const mine = `discord:channel:${CHANNEL}:user:${OWNER}`;
+		expect(t.events.map((e) => e.route)).toEqual([
+			mine,
+			`discord:channel:${CHANNEL}:user:${FRIEND}`,
+		]);
+		await t.adapter.send(mine, "for you");
+		await t.adapter.ask(mine, "Run?", ["yes"]);
+		await t.adapter.send(`discord:channel:${CHANNEL}`, "for everyone");
+		expect(t.fake.posted(CHANNEL).map((m) => m.replyTo)).toEqual([
+			"u1",
+			"u1",
+			undefined,
+		]);
+	});
+
+	it("names each route's profile, and none for routes Tern does not serve", () => {
+		const profile = discordProfile(
+			{ ...ACCESS, dm: { enabled: true, profile: "researcher" } },
+			"assistant",
+		);
+		expect(profile(`discord:dm:${OWNER}`)).toBe("researcher");
+		expect(discordProfile(ACCESS, "assistant")(`discord:dm:${OWNER}`)).toBe(
+			"assistant",
+		);
+		expect(profile(`discord:channel:${CHANNEL}`)).toBe("assistant");
+		expect(profile(`discord:channel:${QUIET}:thread:${THREAD}`)).toBe(
+			"researcher",
+		);
+		expect(profile(`discord:channel:${QUIET}:user:${OWNER}`)).toBe(
+			"researcher",
+		);
+		for (const route of [
+			`discord:channel:${OTHER_CHANNEL}`,
+			`discord:channel:${QUIET}:other:1`,
+			`discord:channel:${QUIET}:user:`,
+			`discord:channel:${QUIET}:user:1:x`,
+			`discord:dm:${OWNER}:x`,
+			"discord:thread:1",
+			"cli:assistant",
+		]) {
+			expect(profile(route)).toBeUndefined();
+		}
 	});
 });
 

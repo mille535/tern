@@ -1,0 +1,225 @@
+// The Discord ChatAdapter (CHAT-1, CHAT-6, CHAT-7). Allowlists run before
+// anything else (spec: Security model, Unauthorised user): a message is dropped
+// unless its author is an owner or allowed user and it comes from an enabled DM
+// or a configured guild channel. Drops are logged without content. Approval
+// requests are buttons; a press counts as an owner's only for discord.ownerIds.
+// Routes: `discord:dm:<user>` and `discord:channel:<id>`; #40 adds the rest.
+import { randomUUID } from "node:crypto";
+import type { Logger } from "../../core/log.js";
+import type { ChatAdapter, ChatEvent } from "../adapter.js";
+import type { DiscordGateway, Inbound, Press } from "./gateway.js";
+
+/** The `discord` config section, as far as the adapter uses it. */
+export interface DiscordAccess {
+	readonly ownerIds: readonly string[];
+	readonly allowedUserIds: readonly string[];
+	readonly dm: { readonly enabled: boolean };
+	readonly guilds: readonly {
+		readonly id: string;
+		readonly channels: readonly { readonly id: string }[];
+	}[];
+}
+
+/** Per user, owners included (#39, Q2): fixed in v1. */
+export const RATE_LIMIT = { messages: 15, windowMs: 60_000 } as const;
+export const SLOW_DOWN =
+	"You are sending messages faster than Tern takes them (15 a minute); the rest of this minute's messages were not read.";
+
+export interface DiscordOptions {
+	readonly gateway: DiscordGateway;
+	readonly access: DiscordAccess;
+	readonly log: Logger;
+	readonly now?: () => number;
+}
+
+const PREFIX = "tern";
+
+export function discordAdapter(options: DiscordOptions): ChatAdapter {
+	const { gateway, access, log } = options;
+	const now = options.now ?? Date.now;
+	const owners = new Set(access.ownerIds);
+	const allowed = new Set([...access.ownerIds, ...access.allowedUserIds]);
+	const channels = new Map(
+		access.guilds.flatMap((g) => g.channels.map((c) => [c.id, g.id] as const)),
+	);
+	/** Message ids this adapter sent, per route, so edits of others are refused. */
+	const sent = new Map<string, Set<string>>();
+	/** Open prompts: id → route and choices. */
+	const prompts = new Map<
+		string,
+		{ route: string; choices: readonly string[] }
+	>();
+	/** Recent message times per user, for the rate limit; and who was told to slow down. */
+	const recent = new Map<string, number[]>();
+	const warned = new Map<string, number>();
+	/** DM channel per user id. */
+	const dms = new Map<string, string>();
+	let onEvent: ((event: ChatEvent) => Promise<void>) | undefined;
+	let stopped = false;
+	let resolveEnded: () => void = () => {};
+	const ended = new Promise<void>((resolve) => {
+		resolveEnded = resolve;
+	});
+
+	// A DM channel identifies its user, so only guild channels are logged.
+	const drop = (reason: string, message: Inbound) =>
+		log.info("discord message dropped", {
+			reason,
+			guild: message.guildId,
+			channel: message.guildId === undefined ? undefined : message.channelId,
+		});
+
+	const routeOf = (message: Inbound): string | undefined => {
+		if (message.guildId === undefined) {
+			return access.dm.enabled ? `discord:dm:${message.authorId}` : undefined;
+		}
+		return channels.get(message.channelId) === message.guildId
+			? `discord:channel:${message.channelId}`
+			: undefined;
+	};
+
+	/** True when the user is within the limit; records the message. */
+	const admit = (user: string): boolean => {
+		const t = now();
+		const times = (recent.get(user) ?? []).filter(
+			(at) => t - at < RATE_LIMIT.windowMs,
+		);
+		if (times.length >= RATE_LIMIT.messages) {
+			recent.set(user, times);
+			return false;
+		}
+		times.push(t);
+		recent.set(user, times);
+		return true;
+	};
+
+	const channelOf = async (route: string): Promise<string> => {
+		const [platform, kind, id] = route.split(":");
+		if (platform !== "discord" || id === undefined) {
+			throw new Error(`not a Discord route: ${route}`);
+		}
+		if (kind === "channel") return id;
+		if (kind === "dm") {
+			const known = dms.get(id);
+			if (known !== undefined) return known;
+			const channel = await gateway.dmChannel(id);
+			dms.set(id, channel);
+			return channel;
+		}
+		throw new Error(`not a Discord route: ${route}`);
+	};
+
+	const deliver = (event: ChatEvent) => {
+		if (stopped || onEvent === undefined) return;
+		void onEvent(event).catch((error: unknown) =>
+			log.warn("discord event failed", {
+				error: error instanceof Error ? error.name : "unknown",
+			}),
+		);
+	};
+
+	const onMessage = (message: Inbound) => {
+		if (message.fromBot) return drop("bot", message);
+		if (!allowed.has(message.authorId)) return drop("user", message);
+		const route = routeOf(message);
+		if (route === undefined) {
+			return drop(message.guildId === undefined ? "dm" : "channel", message);
+		}
+		if (message.content.trim() === "") return drop("empty", message);
+		if (!admit(message.authorId)) {
+			drop("rate", message);
+			const t = now();
+			// One notice per window, not one per dropped message.
+			if (
+				t - (warned.get(message.authorId) ?? -Infinity) >=
+				RATE_LIMIT.windowMs
+			) {
+				warned.set(message.authorId, t);
+				void gateway
+					.send(message.channelId, { content: SLOW_DOWN })
+					.catch(() => {});
+			}
+			return;
+		}
+		deliver({
+			kind: "message",
+			route,
+			sender: { id: message.authorId, owner: owners.has(message.authorId) },
+			text: message.content,
+		});
+	};
+
+	const onPress = (press: Press) => {
+		const [prefix, prompt, index] = press.customId.split(":");
+		const open = prompt === undefined ? undefined : prompts.get(prompt);
+		const choice = open?.choices[Number(index)];
+		if (prefix !== PREFIX || open === undefined || choice === undefined) return;
+		void press.ack().catch(() => {});
+		if (!allowed.has(press.userId)) {
+			log.info("discord press ignored", { reason: "user" });
+			return;
+		}
+		deliver({
+			kind: "choice",
+			route: open.route,
+			sender: { id: press.userId, owner: owners.has(press.userId) },
+			prompt: prompt as string,
+			choice,
+		});
+	};
+
+	const remember = (route: string, id: string) => {
+		const ids = sent.get(route) ?? new Set<string>();
+		ids.add(id);
+		sent.set(route, ids);
+		return id;
+	};
+
+	return {
+		async start(handler) {
+			onEvent = handler;
+			await gateway.connect({
+				message: onMessage,
+				press: onPress,
+				closed: () => resolveEnded(),
+			});
+		},
+		async send(route, text) {
+			return remember(
+				route,
+				await gateway.send(await channelOf(route), { content: text }),
+			);
+		},
+		async edit(route, id, text) {
+			if (!sent.get(route)?.has(id)) {
+				throw new Error(`message ${id} was not sent by Tern on ${route}`);
+			}
+			await gateway.edit(await channelOf(route), id, text);
+		},
+		async attach(route, name, bytes) {
+			return remember(
+				route,
+				await gateway.send(await channelOf(route), { file: { name, bytes } }),
+			);
+		},
+		async ask(route, question, choices) {
+			const prompt = randomUUID();
+			prompts.set(prompt, { route, choices });
+			await gateway.send(await channelOf(route), {
+				content: question,
+				buttons: choices.map((label, i) => ({
+					customId: `${PREFIX}:${prompt}:${i}`,
+					label,
+				})),
+			});
+			return prompt;
+		},
+		async stop() {
+			if (stopped) return;
+			stopped = true;
+			await gateway.close();
+			resolveEnded();
+		},
+		ended,
+	};
+}

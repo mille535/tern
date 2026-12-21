@@ -1,9 +1,10 @@
 // An in-memory ChatAdapter for chat service tests: it records what a user would
 // see and lets a test speak as the user.
-import type {
-	ChatAdapter,
-	ChatEvent,
-	Sender,
+import {
+	type ChatAdapter,
+	type ChatEvent,
+	PermanentSendError,
+	type Sender,
 } from "../../../src/chat/adapter.js";
 
 export interface MemoryAdapter extends ChatAdapter {
@@ -17,6 +18,8 @@ export interface MemoryAdapter extends ChatAdapter {
 	readonly keys: string[];
 	/** Replies to command events, by event id. */
 	readonly replies: { id: string; text: string }[];
+	/** Message ids handed to `adopt`, in order. */
+	readonly adopted: string[];
 	/** The user runs a platform command; resolves with its replies. */
 	command(
 		route: string,
@@ -39,8 +42,16 @@ export interface MemoryAdapter extends ChatAdapter {
 
 export const OWNER: Sender = { id: "owner", owner: true };
 
-export function memoryAdapter(): MemoryAdapter {
-	const messages = new Map<string, string>();
+/**
+ * `messages`: the platform's messages, shared to restart a chat service against
+ * the same channel; each adapter's ids are its own (`a1-m1`, `a2-m1`, ...).
+ */
+let adapters = 0;
+export function memoryAdapter(
+	messages = new Map<string, string>(),
+): MemoryAdapter {
+	const run = `a${++adapters}`;
+	const adopted: string[] = [];
 	const prompts = new Map<string, string>();
 	const history: string[] = [];
 	const keys: string[] = [];
@@ -58,6 +69,10 @@ export function memoryAdapter(): MemoryAdapter {
 		history,
 		keys,
 		replies,
+		adopted,
+		adopt(_route, id) {
+			adopted.push(id);
+		},
 		async command(route, name, args = "", sender = OWNER) {
 			const id = `c${++next}`;
 			await handler?.({ kind: "command", route, sender, id, name, args });
@@ -69,7 +84,7 @@ export function memoryAdapter(): MemoryAdapter {
 			handler = h;
 		},
 		async send(_route, text, options) {
-			const id = `m${++next}`;
+			const id = `${run}-m${++next}`;
 			messages.set(id, text);
 			history.push(`send ${text}`);
 			if (options?.key !== undefined) keys.push(options.key);
@@ -80,17 +95,17 @@ export function memoryAdapter(): MemoryAdapter {
 		},
 		async remove(_route, id) {
 			const text = messages.get(id);
-			if (text === undefined) throw new Error(`no message ${id}`);
+			if (text === undefined) throw new PermanentSendError(`no message ${id}`);
 			messages.delete(id);
 			history.push(`remove ${text}`);
 		},
 		async edit(_route, id, text) {
-			if (!messages.has(id)) throw new Error(`no message ${id}`);
+			if (!messages.has(id)) throw new PermanentSendError(`no message ${id}`);
 			messages.set(id, text);
 			history.push(`edit ${text}`);
 		},
 		async attach(_route, name) {
-			const id = `m${++next}`;
+			const id = `${run}-m${++next}`;
 			messages.set(id, `[file ${name}]`);
 			return id;
 		},

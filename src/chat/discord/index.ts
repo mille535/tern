@@ -369,6 +369,9 @@ export function discordAdapter(options: DiscordOptions): ChatAdapter {
 					: text,
 			);
 		},
+		adopt(route, id) {
+			remember(route, id);
+		},
 		async remove(route, id) {
 			if (!sent.get(route)?.delete(id)) {
 				throw new Error(`message ${id} was not sent by Tern on ${route}`);

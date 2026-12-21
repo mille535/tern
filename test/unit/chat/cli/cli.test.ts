@@ -1,5 +1,6 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { PermanentSendError } from "../../../../src/chat/adapter.js";
 import { cliAdapter } from "../../../../src/chat/cli/index.js";
 import { adapterConformance, type Subject } from "../conformance.js";
 
@@ -49,6 +50,21 @@ describe("cliAdapter", () => {
 		expect(s.output()).toBe("Thinking…\nThe answer.");
 		await expect(s.adapter.remove("cli:assistant", id)).rejects.toThrow(
 			"no message",
+		);
+	});
+
+	it("refuses for good a message an earlier process printed, even if adopted (#52)", async () => {
+		const earlier = subject();
+		const old = await earlier.adapter.send("cli:assistant", "Thinking…");
+		const s = subject();
+		const id = await s.adapter.send("cli:assistant", "Hello");
+		expect(id).not.toBe(old);
+		s.adapter.adopt("cli:assistant", old);
+		await expect(
+			s.adapter.edit("cli:assistant", old, "x"),
+		).rejects.toBeInstanceOf(PermanentSendError);
+		await expect(s.adapter.remove("cli:assistant", old)).rejects.toBeInstanceOf(
+			PermanentSendError,
 		);
 	});
 

@@ -24,7 +24,12 @@ import type { Logger } from "../core/log.js";
 import { Approval } from "../extensions/approvals/index.js";
 import type { Deliverer, Deliveries } from "../extensions/deliver/index.js";
 import { Binding } from "../extensions/policy/index.js";
-import type { ChatAdapter, ChatEvent, Sender } from "./adapter.js";
+import {
+	type ChatAdapter,
+	type ChatEvent,
+	PermanentSendError,
+	type Sender,
+} from "./adapter.js";
 import { type Chosen, RoutesDoc } from "./routes.js";
 
 export { RoutesDoc } from "./routes.js";
@@ -155,9 +160,14 @@ class Route {
 		private readonly options: ChatOptions,
 	) {}
 
-	async bind(conversation: Conversation): Promise<void> {
+	/** `status`: a status message a previous process left, to reuse or delete (#52). */
+	async bind(conversation: Conversation, status?: string): Promise<void> {
 		await this.unbind();
 		await this.clearStatus();
+		if (status !== undefined) {
+			this.options.adapter.adopt(this.id, status);
+			this.status = status; // the first render edits it to the current line, or deletes it
+		}
 		this.conversation = conversation;
 		this.asked.clear();
 		this.prompts.clear();
@@ -205,10 +215,19 @@ class Route {
 
 	private async showStatus(text: string): Promise<void> {
 		const { adapter } = this.options;
-		if (this.status === undefined)
+		if (this.status !== undefined && text !== this.statusText) {
+			try {
+				await adapter.edit(this.id, this.status, text);
+			} catch (error) {
+				// Deleted by hand, or left by a process the platform cannot edit for: post anew.
+				if (!(error instanceof PermanentSendError)) throw error;
+				this.status = undefined;
+			}
+		}
+		if (this.status === undefined) {
 			this.status = await adapter.send(this.id, text);
-		else if (text !== this.statusText)
-			await adapter.edit(this.id, this.status, text);
+			await this.storeStatus(this.status);
+		}
 		this.statusText = text;
 	}
 
@@ -217,7 +236,23 @@ class Route {
 		const id = this.status;
 		this.status = undefined;
 		this.statusText = "";
-		if (id !== undefined) await this.options.adapter.remove(this.id, id);
+		if (id === undefined) return;
+		try {
+			await this.options.adapter.remove(this.id, id);
+		} catch (error) {
+			if (!(error instanceof PermanentSendError)) throw error; // already gone
+		}
+		await this.storeStatus(undefined);
+	}
+
+	/** Keeps the status message's id with the route, so a restart can find it (#52). */
+	private async storeStatus(id: string | undefined): Promise<void> {
+		await this.options.harness.commit(async (tx) => {
+			const record = (await tx.doc(RoutesDoc)).routes[this.id];
+			if (record === undefined) return;
+			if (id === undefined) delete record.status;
+			else record.status = id;
+		}, CONTEXT);
 	}
 
 	/** The answer itself is posted by the tern.deliver task, not here. */
@@ -582,7 +617,7 @@ export function startChat(options: ChatOptions): Chat {
 		route.chosen = stored?.chosen;
 		routes.set(id, route);
 		if (existing !== undefined) {
-			await route.bind(existing);
+			await route.bind(existing, stored?.status);
 			return { route, admitted: false };
 		}
 		await create(route, profile, first);
@@ -591,6 +626,15 @@ export function startChat(options: ChatOptions): Chat {
 
 	// One event at a time per route, so a route opens and resets once.
 	const pending = new Map<string, Promise<void>>();
+	const serial = async (id: string, work: () => Promise<void>) => {
+		const next = (pending.get(id) ?? Promise.resolve()).then(work);
+		pending.set(id, next);
+		try {
+			await next;
+		} finally {
+			if (pending.get(id) === next) pending.delete(id);
+		}
+	};
 	const handle = async (event: ChatEvent) => {
 		try {
 			await onEvent(event);
@@ -607,28 +651,43 @@ export function startChat(options: ChatOptions): Chat {
 			).catch(() => {});
 		}
 	};
-	const started = adapter.start(async (event) => {
-		const next = (pending.get(event.route) ?? Promise.resolve()).then(() =>
-			handle(event),
-		);
-		pending.set(event.route, next);
-		await next;
-		if (pending.get(event.route) === next) pending.delete(event.route);
-	});
+	const listening = adapter.start((event) =>
+		serial(event.route, () => handle(event)),
+	);
 
 	const deliverer: Deliverer = async (route, text, key) => {
 		await adapter.send(route, text, { key });
 	};
-	void started.then(
+	void listening.then(
 		() => options.deliveries?.attach(deliverer),
 		() => {},
 	);
+
+	// A route whose record has a status message had a run working when the last
+	// process stopped: open it now, so the run's status, prompts and the old
+	// message are dealt with before anyone writes again (#52).
+	const started = listening.then(async () => {
+		const stored = (await harness.snapshot(RoutesDoc, CONTEXT))?.routes ?? {};
+		for (const [id, record] of Object.entries(stored)) {
+			if (record.status === undefined) continue;
+			await serial(id, async () => {
+				if (!routes.has(id)) await open(id, record.profile);
+			}).catch((error: unknown) =>
+				log.warn("chat route did not reopen", {
+					route: id,
+					error: error instanceof Error ? error.name : "unknown",
+				}),
+			);
+		}
+	});
 
 	return {
 		started,
 		async open(route, profile) {
 			await started;
-			await open(route, profile);
+			await serial(route, async () => {
+				if (!routes.has(route)) await open(route, profile);
+			});
 		},
 		async close() {
 			options.deliveries?.detach(deliverer);

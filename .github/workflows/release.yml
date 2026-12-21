@@ -70,7 +70,8 @@ jobs:
           file: Containerfile
           target: tern
           platforms: linux/amd64,linux/arm64
-          push: true
+          # Docker media types: Podman ignores HEALTHCHECK in OCI images.
+          outputs: type=image,push=true,oci-mediatypes=false
           # Provenance comes from actions/attest below, verifiable with gh attestation verify.
           provenance: false
           sbom: false

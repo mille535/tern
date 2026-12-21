@@ -1,5 +1,6 @@
 # Tern's image (spec: Images). Target `tern` is the agent; `tern-runner` comes in M5.
-# Build: podman build --target tern -t tern .
+# Build: podman build --format docker --target tern -t tern .
+# (--format docker keeps the HEALTHCHECK; Podman drops it from OCI images.)
 ARG NODE_IMAGE=docker.io/library/node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
 # Compiles once on the build machine: Tern has no native modules, so the same
@@ -54,8 +55,8 @@ VOLUME ["/data", "/workspaces"]
 ENV NODE_ENV=production HOME=/tmp
 USER 10001:10001
 
-# Kept by Docker; Podman keeps it with --format docker. compose.yaml and the
-# Quadlet unit declare the same check for either.
+# Podman keeps it only in Docker-format images (--format docker; releases are
+# pushed that way). compose.yaml and the Quadlet unit declare the same check.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8090/healthz"]
 ENTRYPOINT ["node", "/app/dist/bin/tern.js"]

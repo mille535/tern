@@ -1,9 +1,11 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
+import { CONTEXT, openDurable } from "../../src/core/durable.js";
 import { lockDataDir } from "../../src/core/lock.js";
+import { SpendDoc } from "../../src/core/spend.js";
 import {
 	configDir,
 	MINIMAL_MAIN,
@@ -167,8 +169,71 @@ defaults:`,
 		const { code, stderr } = await run(argv, {});
 		expect(code).toBe(2);
 		expect(stderr).toBe(
-			"Usage: tern start [--config <path>]\n       tern chat [--config <path>] [--profile <name>]\n       tern config check [--config <path>]\n",
+			"Usage: tern start [--config <path>]\n       tern chat [--config <path>] [--profile <name>]\n       tern config check [--config <path>]\n       tern usage [--config <path>] [--profile <name> | --conversation <id>] [--since <YYYY-MM-DD>]\n",
 		);
+	});
+
+	it("lists models marked free that reported a cost, from a store it only reads", async () => {
+		const { configPath, dataDir, env } = await ternConfig();
+		mkdirSync(dataDir);
+		const durable = await openDurable({
+			file: join(dataDir, "tern.db"),
+			extensions: [],
+			onReport: () => {},
+		});
+		await durable.harness.commit(async (tx) => {
+			(await tx.doc(SpendDoc)).charged["local/small"] = "2026-12-01";
+		}, CONTEXT);
+		// Still open: config check reads beside it.
+		const { code, stdout } = await run(
+			["config", "check", "--config", configPath],
+			env,
+		);
+		expect(code).toBe(0);
+		expect(stdout).toContain(
+			"  - local/small is marked free but reported a cost on 2026-12-01, so budgets treat it as paid; remove its zero cost from the config if it is not free\n",
+		);
+		await durable.close();
+	});
+});
+
+describe("tern usage", () => {
+	it("refuses both --profile and --conversation, a bad id and a bad date", async () => {
+		const { configPath, env } = await ternConfig();
+		for (const extra of [
+			["--profile", "assistant", "--conversation", "1"],
+			["--conversation", "0"],
+			["--conversation", "abc"],
+			["--conversation", "1.5"],
+			["--since", "2026-13-45"],
+			["--since", "yesterday"],
+		]) {
+			const { code, stderr } = await run(
+				["usage", "--config", configPath, ...extra],
+				env,
+			);
+			expect([extra, code]).toEqual([extra, 2]);
+			expect(stderr).toContain("tern usage [--config <path>]");
+		}
+	});
+
+	it("says nothing is recorded yet, without creating the store", async () => {
+		const { configPath, dataDir, env } = await ternConfig();
+		expect(await run(["usage", "--config", configPath], env)).toEqual({
+			code: 0,
+			stdout: "Nothing recorded yet.\n",
+			stderr: "",
+		});
+		expect(existsSync(dataDir)).toBe(false);
+	});
+
+	it("reports a configuration error like the other commands", async () => {
+		const { code, stderr } = await run(
+			["usage", "--config", "/nonexistent/tern.yaml"],
+			{},
+		);
+		expect(code).toBe(1);
+		expect(stderr).toContain("/nonexistent/tern.yaml");
 	});
 });
 

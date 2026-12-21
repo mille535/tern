@@ -96,9 +96,11 @@ export function chatInfo(options: InfoOptions) {
 		const used = await harness.snapshot(UsageDoc, conversation, CONTEXT);
 		const entries = Object.entries(used?.models ?? {});
 		if (entries.length === 0)
-			lines.push("This conversation: nothing used yet.");
+			lines.push(`This conversation (${conversation}): nothing used yet.`);
 		else {
-			lines.push("This conversation:");
+			lines.push(
+				`This conversation (${conversation}, see tern usage --conversation):`,
+			);
 			for (const [name, u] of entries) {
 				lines.push(
 					`- ${name}: ${count(u.input)} in, ${count(u.output)} out, ${count(u.cacheRead + u.cacheWrite)} cached, ${usd(u.cost.total)}`,

@@ -3,8 +3,10 @@
 // a chat in the terminal; `tern config check` validates the configuration and
 // prints what it resolves to, with secret sources but never secret values.
 
+import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { parseArgs } from "node:util";
+import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import { cliAdapter } from "./chat/cli/index.js";
 import {
 	type DiscordGateway,
@@ -24,9 +26,12 @@ import {
 	type SecretSource,
 } from "./core/config/index.js";
 import { compilePolicy } from "./core/config/policy.js";
+import { CONTEXT, openViewer } from "./core/durable.js";
 import { buildModels } from "./core/models.js";
 import { createRedactor } from "./core/redact.js";
-import { startTern } from "./core/start.js";
+import { dayOf, SpendDoc } from "./core/spend.js";
+import { dataDirOf, startTern } from "./core/start.js";
+import { type UsageQuery, usageReport } from "./core/usage.js";
 import { VERSION } from "./core/version.js";
 import { detectLandlock } from "./sandbox/local/index.js";
 
@@ -46,7 +51,7 @@ export interface Io {
 }
 
 const USAGE =
-	"Usage: tern start [--config <path>]\n       tern chat [--config <path>] [--profile <name>]\n       tern config check [--config <path>]\n";
+	"Usage: tern start [--config <path>]\n       tern chat [--config <path>] [--profile <name>]\n       tern config check [--config <path>]\n       tern usage [--config <path>] [--profile <name> | --conversation <id>] [--since <YYYY-MM-DD>]\n";
 
 function describeSource(source: SecretSource): string {
 	return source.kind === "env"
@@ -113,7 +118,12 @@ export async function runCli(argv: readonly string[], io: Io): Promise<number> {
 		return 2;
 	}
 	const command = parsed.positionals.join(" ");
-	if (command !== "start" && command !== "chat" && command !== "config check") {
+	if (
+		command !== "start" &&
+		command !== "chat" &&
+		command !== "config check" &&
+		command !== "usage"
+	) {
 		io.stderr(USAGE);
 		return 2;
 	}
@@ -122,9 +132,11 @@ export async function runCli(argv: readonly string[], io: Io): Promise<number> {
 		if (command === "config check") {
 			const config = loadConfig(configPath, io.env);
 			const { warnings } = buildModels(config, io.env);
-			io.stdout(formatCheck(config, configPath, warnings));
+			const charged = await chargedModels(config);
+			io.stdout(formatCheck(config, configPath, [...warnings, ...charged]));
 			return 0;
 		}
+		if (command === "usage") return await usage(configPath, parsed.values, io);
 		if (command === "chat")
 			return await chat(configPath, parsed.values.profile, io);
 		return await start(configPath, io);
@@ -133,9 +145,77 @@ export async function runCli(argv: readonly string[], io: Io): Promise<number> {
 			io.stderr(`${error.message}\n`);
 			return 1;
 		}
-		if (command !== "config check") return 1; // startTern logged it
+		if (command !== "config check" && command !== "usage") return 1; // startTern logged it
 		throw error;
 	}
+}
+
+/** Reads the store beside a running Tern, read-only (#24 Q1). */
+async function withViewer<T>(
+	config: LoadedConfig,
+	read: (harness: Harness) => Promise<T>,
+): Promise<T | undefined> {
+	const viewer = await openViewer(join(dataDirOf(config), "tern.db"));
+	if (viewer === undefined) return undefined;
+	try {
+		return await read(viewer.harness);
+	} finally {
+		await viewer.close();
+	}
+}
+
+/** Models marked free that reported a cost, as config check warnings. */
+async function chargedModels(config: LoadedConfig): Promise<string[]> {
+	const spend = await withViewer(config, (h) => h.snapshot(SpendDoc, CONTEXT));
+	return Object.entries(spend?.charged ?? {}).map(
+		([model, day]) =>
+			`${model} is marked free but reported a cost on ${day}, so budgets treat it as paid; remove its zero cost from the config if it is not free`,
+	);
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** `tern usage` (#24): spend per day, per profile and model, or one conversation. */
+async function usage(
+	configPath: string,
+	options: ReturnType<typeof parse>["values"],
+	io: Io,
+): Promise<number> {
+	const { profile, conversation, since } = options;
+	const id = conversation === undefined ? undefined : Number(conversation);
+	if (
+		(profile !== undefined && conversation !== undefined) ||
+		(id !== undefined && !(Number.isSafeInteger(id) && id > 0)) ||
+		(since !== undefined &&
+			(!DATE.test(since) || Number.isNaN(Date.parse(since))))
+	) {
+		io.stderr(USAGE);
+		return 2;
+	}
+	const config = loadConfig(configPath, io.env);
+	const zone = config.main.instance.timezone;
+	const until = dayOf(Date.now(), zone);
+	const from = since ?? dayOf(Date.now() - 6 * 86_400_000, zone);
+	const query: UsageQuery =
+		id !== undefined
+			? { kind: "conversation", conversation: id as ConversationId }
+			: profile !== undefined
+				? { kind: "profile", profile, since: from, until }
+				: { kind: "days", since: from, until };
+	// Outer undefined: no store yet. Inner undefined: no such conversation.
+	const found = await withViewer(config, async (h) => ({
+		report: await usageReport(h, query),
+	}));
+	if (found === undefined) {
+		io.stdout("Nothing recorded yet.\n");
+		return 0;
+	}
+	if (found.report === undefined) {
+		io.stderr(`No conversation ${id}.\n`);
+		return 1;
+	}
+	io.stdout(found.report);
+	return 0;
 }
 
 async function start(configPath: string, io: Io): Promise<number> {
@@ -328,6 +408,8 @@ function parse(argv: readonly string[]) {
 		options: {
 			config: { type: "string", default: "config/tern.yaml" },
 			profile: { type: "string" },
+			conversation: { type: "string" },
+			since: { type: "string" },
 		},
 	});
 }

@@ -1,5 +1,6 @@
 // The one place that opens pi durable (spec: How durable state is laid out). Later
 // extensions get the Harness; nothing else imports pi-durable's open or storage APIs.
+import { existsSync } from "node:fs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import {
@@ -55,6 +56,34 @@ export async function openDurable(options: DurableOptions): Promise<Durable> {
 		CONTEXT,
 	);
 	harness.resume();
+	return {
+		harness,
+		closed: harness.closed,
+		close: () => harness.close(CONTEXT),
+	};
+}
+
+/**
+ * Opens the store read-only, beside the process that writes it (#24): pi
+ * durable recovers nothing, runs no tasks and rejects every write, and SQLite's
+ * file locks keep the read safe. For `tern usage` and `tern config check`.
+ * Undefined when the store does not exist yet; opening never creates it.
+ */
+export async function openViewer(file: string): Promise<Durable | undefined> {
+	if (!existsSync(file)) return undefined;
+	const harness = await Harness.open(
+		// A writable connection, as pi durable documents for a viewer: its open runs
+		// an empty schema check and its close a WAL checkpoint, both safe beside the
+		// writer. A read-only connection cannot run that check.
+		await openNodeSqliteStorage(file),
+		{
+			models: createModels(),
+			registry: createRegistry(),
+			readOnly: true,
+			onReport: () => {},
+		},
+		CONTEXT,
+	);
 	return {
 		harness,
 		closed: harness.closed,

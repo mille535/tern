@@ -10,7 +10,7 @@ import {
 	deliverExtension,
 } from "../extensions/deliver/index.js";
 import { policyExtension } from "../extensions/policy/index.js";
-import { loadConfig } from "./config/index.js";
+import { type LoadedConfig, loadConfig } from "./config/index.js";
 import { compilePolicy } from "./config/policy.js";
 import { type Durable, type DurableOptions, openDurable } from "./durable.js";
 import { type HealthServer, startHealth } from "./health.js";
@@ -67,12 +67,16 @@ function errorFields(error: unknown): Fields {
 }
 
 /** Throws ConfigError (config or models), DataDirLockedError or a start-up failure; logs the last two. */
+/** The data directory; relative paths resolve against the main file's directory (spec: Configuration). */
+export function dataDirOf(config: LoadedConfig): string {
+	return resolve(config.configDir, config.main.instance.dataDir);
+}
+
 export async function startTern(options: StartOptions): Promise<Tern> {
 	const config = loadConfig(options.configPath, options.env);
 	const built = buildModels(config, options.env, options.now ?? Date.now);
 	const { healthPort } = config.main.instance;
-	// Relative paths resolve against the main file's directory (spec: Configuration).
-	const dataDir = resolve(config.configDir, config.main.instance.dataDir);
+	const dataDir = dataDirOf(config);
 	const log = createLogger(config.main.logging.level, options.write);
 	for (const warning of built.warnings) log.warn("model config", { warning });
 	let lock: DataDirLock | undefined;

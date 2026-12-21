@@ -162,7 +162,9 @@ Iterate on single files; run the full set before opening or updating a PR.
 - Tools default to `replay: "unsafe"` (an interrupted call is not rerun); use `replay: "safe"`
   only when a rerun is harmless.
 - Time comes from the Harness clock (`now`, `setTimer`) so tests can use a fake clock.
-- One process owns one SQLite file. Never open the database from a second process.
+- One process owns one SQLite file. Never open the database from a second process, except
+  read-only through `openViewer` (pi durable's `readOnly` Harness) for `tern usage` and
+  `tern config check`.
 - Chat platforms sit behind `ChatAdapter`; Discord code stays in `src/chat/discord/`.
 - Configuration comes from environment variables, then `config/tern.yaml` and profile
   files, then built-in defaults (highest precedence first). Settings map to

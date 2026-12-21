@@ -9,6 +9,7 @@ export type RoutesState = {
 	/**
 	 * `lastAt`: the time of the route's latest message, for idle resets.
 	 * `chosen`: a `/profile` choice and the profile it replaced (#43, Q2).
+	 * `status`: the id of the status message while a run works (#52).
 	 */
 	routes: Record<
 		string,
@@ -17,6 +18,7 @@ export type RoutesState = {
 			profile: string;
 			lastAt?: number;
 			chosen?: Chosen;
+			status?: string;
 		}
 	>;
 };

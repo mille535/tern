@@ -493,6 +493,32 @@ describe("Discord long answers and delivery keys (CHAT-4)", () => {
 		);
 	});
 
+	it("edits and removes a message an earlier process sent once adopted, and nothing else (#52)", async () => {
+		const t = make();
+		await t.start();
+		const id = await t.adapter.send(DM, "Thinking…");
+		// A new adapter, as after a restart, on the same Discord.
+		const after = discordAdapter({
+			gateway: t.fake.gateway,
+			access: ACCESS,
+			log: createLogger("error", () => {}),
+		});
+		await after.start(async () => {});
+		await expect(after.edit(DM, id, "Retrying…")).rejects.toThrow(
+			"was not sent by Tern",
+		);
+		after.adopt(DM, id);
+		await expect(after.edit(DM, "other", "x")).rejects.toThrow(
+			"was not sent by Tern",
+		);
+		await expect(after.remove(DM, "other")).rejects.toThrow(
+			"was not sent by Tern",
+		);
+		await after.edit(DM, id, "Retrying…");
+		await after.remove(DM, id);
+		expect(t.fake.removed).toEqual(["Retrying…"]);
+	});
+
 	it("cuts an edit longer than the limit", async () => {
 		const t = make();
 		await t.start();

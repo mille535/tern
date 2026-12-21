@@ -97,6 +97,8 @@ async function setup(
 		chat?: Partial<ChatOptions>;
 		/** Open ROUTE up front, as the CLI does (default true). */
 		open?: boolean;
+		/** The platform's messages, shared across a restart. */
+		messages?: Map<string, string>;
 		compaction?: { keepRecentTokens: number };
 	} = {},
 ) {
@@ -137,7 +139,7 @@ async function setup(
 		onReport: () => {},
 		...(options.compaction ? { compaction: options.compaction } : {}),
 	});
-	const adapter = memoryAdapter();
+	const adapter = memoryAdapter(options.messages);
 	// Counts the service's commits, for the one-commit admission.
 	let commits = 0;
 	const counted = new Proxy(durable.harness, {
@@ -524,8 +526,16 @@ describe("routes opened by their first message (CHAT-2)", () => {
 		let time = 5_000;
 		const { faux, adapter, harness, commits } = await lazy({ now: () => time });
 		faux.setResponses([fauxAssistantMessage("First answer.")]);
+		// Commits made before the status message: the route's opening alone.
+		const before: number[] = [];
+		const send = adapter.send.bind(adapter);
+		adapter.send = (...args) => {
+			before.push(commits());
+			return send(...args);
+		};
 		await adapter.say(ROUTE, "first");
-		expect(commits()).toBe(1);
+		await expect.poll(() => before.length).toBeGreaterThan(0);
+		expect(before[0]).toBe(1);
 		await adapter.waitFor("First answer.");
 		const route = await routeOf(harness);
 		expect(route).toMatchObject({ profile: "assistant", lastAt: 5_000 });
@@ -759,5 +769,135 @@ describe("/profile choices (#43, Q2)", () => {
 		expect((await routeOf(harness))?.profile).toBe("researcher");
 		await adapter.say(ROUTE, "/status");
 		expect(adapter.visible()).toContain("/status is not available here.");
+	});
+});
+
+describe("the status message across restarts (#52)", () => {
+	const callDeploy = () =>
+		fauxAssistantMessage(fauxToolCall("deploy", { service: "web" }), {
+			stopReason: "toolUse",
+		});
+	const WAITING = "Waiting to run `deploy`…";
+	const statusOf = async (harness: Harness) => (await routeOf(harness))?.status;
+
+	it("stores the status message's id while a run works, and clears it with the message", async () => {
+		const { faux, adapter, harness } = await setup();
+		const answer = held("Done.");
+		faux.setResponses([answer.step]);
+		await adapter.say(ROUTE, "hi");
+		await adapter.waitFor("Thinking…");
+		const [id] = [...adapter.messages].find(([, t]) => t === "Thinking…") ?? [];
+		await expect.poll(() => statusOf(harness)).toBe(id);
+		answer.release();
+		await adapter.waitFor("Done.");
+		await expect.poll(() => statusOf(harness)).toBeUndefined();
+		expect(adapter.visible()).not.toContain("Thinking…");
+	});
+
+	it("reuses the status message after a restart, and deletes it once the answer is posted", async () => {
+		const platform = new Map<string, string>();
+		const first = await setup({ messages: platform });
+		first.faux.setResponses([callDeploy()]);
+		await first.adapter.say(ROUTE, "deploy web");
+		await first.adapter.waitFor("Approve?");
+		await expect.poll(() => [...platform.values()]).toContain(WAITING);
+		const [status] = [...platform].find(([, t]) => t === WAITING) ?? [];
+		await first.close();
+
+		const again = await setup({ file: first.file, messages: platform });
+		again.faux.setResponses([fauxAssistantMessage("Deployed web.")]);
+		await again.adapter.waitFor("Approve?");
+		expect(again.adapter.adopted).toEqual([status]);
+		// The old message is edited in place: no second status message.
+		await expect.poll(() => again.adapter.history).toContain(`edit ${WAITING}`);
+		expect(again.adapter.history.filter((h) => h.startsWith("send "))).toEqual(
+			[],
+		);
+		expect([...platform.values()].filter((t) => t === WAITING)).toHaveLength(1);
+		const prompt = [...again.adapter.prompts.keys()].at(-1) as string;
+		await again.adapter.choose(ROUTE, prompt, "yes");
+		await again.adapter.waitFor("Deployed web.");
+		await expect.poll(() => [...platform.values()]).not.toContain(WAITING);
+		expect(await statusOf(again.harness)).toBeUndefined();
+	});
+
+	it("posts a new status message when the old one was deleted by hand", async () => {
+		const platform = new Map<string, string>();
+		const first = await setup({ messages: platform });
+		first.faux.setResponses([callDeploy()]);
+		await first.adapter.say(ROUTE, "deploy web");
+		await first.adapter.waitFor("Approve?");
+		await expect.poll(() => statusOf(first.harness)).toBeDefined();
+		const old = await statusOf(first.harness);
+		await first.close();
+		platform.delete(old as string);
+
+		const again = await setup({ file: first.file, messages: platform });
+		await again.adapter.waitFor(WAITING);
+		expect(again.adapter.history).toContain(`send ${WAITING}`);
+		await expect.poll(() => statusOf(again.harness)).not.toBe(old);
+		expect(platform.get((await statusOf(again.harness)) as string)).toBe(
+			WAITING,
+		);
+	});
+
+	it("deletes a status message left by a run that ended, and treats one already gone as gone", async () => {
+		const platform = new Map<string, string>([["old-status", "Thinking…"]]);
+		const first = await setup({ messages: platform });
+		await first.harness.commit(async (tx) => {
+			const record = (await tx.doc(RoutesDoc)).routes[ROUTE];
+			if (record !== undefined) record.status = "old-status";
+		}, CONTEXT);
+		await first.close();
+		const again = await setup({ file: first.file, messages: platform });
+		await expect.poll(() => platform.has("old-status")).toBe(false);
+		await expect.poll(() => statusOf(again.harness)).toBeUndefined();
+		await again.close();
+
+		// Gone already: removing it fails for good, and the record is still cleared.
+		const third = await setup({ file: first.file });
+		await third.harness.commit(async (tx) => {
+			const record = (await tx.doc(RoutesDoc)).routes[ROUTE];
+			if (record !== undefined) record.status = "never-existed";
+		}, CONTEXT);
+		await third.close();
+		const fourth = await setup({ file: first.file });
+		await expect.poll(() => statusOf(fourth.harness)).toBeUndefined();
+		expect(fourth.adapter.adopted).toEqual(["never-existed"]);
+	});
+
+	it("reopens a route that opens on its first message, without waiting for a new one", async () => {
+		const platform = new Map<string, string>();
+		const lazily = {
+			profileFor: (r: string) => (r === ROUTE ? "assistant" : undefined),
+		};
+		const first = await setup({
+			messages: platform,
+			open: false,
+			chat: lazily,
+		});
+		first.faux.setResponses([callDeploy()]);
+		await first.adapter.say(ROUTE, "deploy web");
+		await first.adapter.waitFor("Approve?");
+		await expect.poll(() => [...platform.values()]).toContain(WAITING);
+		await first.close();
+
+		const again = await setup({
+			file: first.file,
+			messages: platform,
+			open: false,
+			chat: lazily,
+		});
+		again.faux.setResponses([fauxAssistantMessage("Deployed web.")]);
+		// Nobody writes: the stored status alone reopens the route.
+		await again.adapter.waitFor("Approve?");
+		expect(again.adapter.adopted).toHaveLength(1);
+		const prompt = [...again.adapter.prompts.keys()].at(-1) as string;
+		await again.adapter.choose(ROUTE, prompt, "yes");
+		await again.adapter.waitFor("Deployed web.");
+		await expect.poll(() => [...platform.values()]).not.toContain(WAITING);
+		expect(
+			again.adapter.history.filter((h) => h === `send ${WAITING}`),
+		).toEqual([]);
 	});
 });

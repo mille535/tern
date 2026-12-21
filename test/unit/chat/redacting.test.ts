@@ -81,6 +81,12 @@ describe("redacting", () => {
 		expect(attached).toHaveLength(1);
 	});
 
+	it("passes adopt through", () => {
+		const { inner, adapter } = wrapped();
+		adapter.adopt("r", "m9");
+		expect(inner.adopted).toEqual(["m9"]);
+	});
+
 	it("passes start, remove, stop and ended through", async () => {
 		const { inner, adapter } = wrapped();
 		const events: ChatEvent[] = [];

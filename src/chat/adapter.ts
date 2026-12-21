@@ -59,6 +59,12 @@ export interface ChatAdapter {
 	reply(id: string, text: string): Promise<void>;
 	/** Deletes a message `send()` returned, such as a finished status message. */
 	remove(route: string, id: string): Promise<void>;
+	/**
+	 * Accepts a message an earlier Tern process sent on `route`, from Tern's own
+	 * store, for `edit` and `remove` (#52). One the platform no longer has makes
+	 * them throw `PermanentSendError`.
+	 */
+	adopt(route: string, id: string): void;
 	/** Sends a file and returns its message id. */
 	attach(route: string, name: string, bytes: Uint8Array): Promise<string>;
 	/** Shows a question with buttons; the answer arrives as a `choice` event with the returned prompt id. */

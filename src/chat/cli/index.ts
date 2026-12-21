@@ -2,9 +2,15 @@
 // extend a message, as streaming does, print only the new text; any other edit
 // prints the message again; removing a message cannot unprint it. The person
 // at the terminal is an owner (#7).
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import type { ChatAdapter, ChatEvent, Sender } from "../adapter.js";
+import {
+	type ChatAdapter,
+	type ChatEvent,
+	PermanentSendError,
+	type Sender,
+} from "../adapter.js";
 
 const SENDER: Sender = { id: "cli", owner: true };
 
@@ -20,6 +26,8 @@ export function cliAdapter(options: CliOptions): ChatAdapter {
 	const prompts: { id: string; choices: readonly string[] }[] = [];
 	let open: string | undefined; // the message the cursor is at the end of
 	let next = 0;
+	// Ids differ between processes, so one stored by an earlier process matches nothing here.
+	const run = randomUUID().slice(0, 8);
 	let onEvent: ((event: ChatEvent) => Promise<void>) | undefined;
 	let resolveEnded: () => void = () => {};
 	const ended = new Promise<void>((resolve) => {
@@ -72,7 +80,7 @@ export function cliAdapter(options: CliOptions): ChatAdapter {
 		async send(r, text) {
 			check(r);
 			close();
-			const id = `m${++next}`;
+			const id = `${run}-m${++next}`;
 			texts.set(id, text);
 			write(text);
 			open = id;
@@ -81,7 +89,7 @@ export function cliAdapter(options: CliOptions): ChatAdapter {
 		async edit(r, id, text) {
 			check(r);
 			const old = texts.get(id);
-			if (old === undefined) throw new Error(`no message ${id}`);
+			if (old === undefined) throw new PermanentSendError(`no message ${id}`);
 			texts.set(id, text);
 			if (open === id && text.startsWith(old)) {
 				write(text.slice(old.length));
@@ -96,16 +104,19 @@ export function cliAdapter(options: CliOptions): ChatAdapter {
 			close();
 			write(`${text}\n`);
 		},
+		// An earlier process's lines are printed and gone: edit and remove refuse them,
+		// and Tern prints anew.
+		adopt() {},
 		// Printed text stays printed; the message is only forgotten.
 		async remove(r, id) {
 			check(r);
-			if (!texts.delete(id)) throw new Error(`no message ${id}`);
+			if (!texts.delete(id)) throw new PermanentSendError(`no message ${id}`);
 			if (open === id) close();
 		},
 		async attach(r, name, bytes) {
 			check(r);
 			close();
-			const id = `m${++next}`;
+			const id = `${run}-m${++next}`;
 			write(`[file ${name}, ${bytes.byteLength} bytes]\n`);
 			return id;
 		},

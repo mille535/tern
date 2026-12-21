@@ -1,15 +1,14 @@
-// Approval gates (spec: Security principle 4, CHAT-6). A tool call that needs
-// approval parks on the `tern.approval` signal until an approver answers or the
+// Approvals (spec: Security principle 4, CHAT-6). A tool call that needs
+// approval (TOOL-5, extensions/policy) parks on the `tern.approval` signal until an approver answers or the
 // deadline passes. The key is a digest of the exact call, so an approval cannot
 // be reused for other arguments; no answer in time blocks the call (fail closed).
 import { createHash } from "node:crypto";
+import type { Context } from "@earendil-works/chord/context";
 import {
-	defineExtension,
 	defineSignal,
-	type Extension,
-	hook,
+	type HookApi,
 	type ToolHookCall,
-	ToolTask,
+	type ToolHooks,
 } from "@earendil-works/pi-durable";
 import { bool, obj, str } from "@earendil-works/pi-schema";
 
@@ -39,41 +38,34 @@ function canonical(value: unknown): string {
 	return JSON.stringify(value) ?? "null";
 }
 
-export interface ApprovalOptions {
-	/** Whether this call needs an approval (TOOL-5 decides this per profile in M1). */
-	readonly needsApproval: (call: ToolHookCall) => boolean;
-	/** How long an approval request stays open (`approvals.chatExpiryMinutes`). */
-	readonly expiryMs: number;
-}
+/** What a `beforeTool` hook returns: run (undefined), block, or sleep. */
+export type GateResult = Awaited<ReturnType<ToolHooks["beforeTool"]>>;
 
-export function approvalsExtension(options: ApprovalOptions): Extension {
-	return defineExtension({
-		name: "tern-approvals",
-		hooks: [
-			hook(ToolTask, {
-				beforeTool: async (call, api, context) => {
-					if (!options.needsApproval(call)) return undefined;
-					const key = approvalKey(call.name, call.arguments);
-					const state = await api.readSignal(Approval, key, context);
-					// One deadline per question: every wake reuses the memoized one.
-					const until = await api.memo(
-						`tern.approval.until.${key}`,
-						api.now() + options.expiryMs,
-						context,
-					);
-					if (state === undefined) {
-						return { sleep: { signals: [Approval.key(key)], until } };
-					}
-					if (state.kind === "expired") {
-						return {
-							block: "No approval arrived in time, so the call was not run.",
-						};
-					}
-					return state.value.allow
-						? undefined
-						: { block: `Denied by ${state.value.by}.` };
-				},
-			}),
-		],
-	});
+/**
+ * The approval wait for one call, for a `beforeTool` gate: sleep on the signal
+ * until an approver answers or the deadline passes, then run (undefined) or block.
+ */
+export async function awaitApproval(
+	call: ToolHookCall,
+	api: HookApi,
+	context: Context,
+	expiryMs: number,
+): Promise<GateResult> {
+	const key = approvalKey(call.name, call.arguments);
+	const state = await api.readSignal(Approval, key, context);
+	// One deadline per question: every wake reuses the memoized one.
+	const until = await api.memo(
+		`tern.approval.until.${key}`,
+		api.now() + expiryMs,
+		context,
+	);
+	if (state === undefined) {
+		return { sleep: { signals: [Approval.key(key)], until } };
+	}
+	if (state.kind === "expired") {
+		return { block: "No approval arrived in time, so the call was not run." };
+	}
+	return state.value.allow
+		? undefined
+		: { block: `Denied by ${state.value.by}.` };
 }

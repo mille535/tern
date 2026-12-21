@@ -19,6 +19,7 @@ import type { Profile } from "../core/config/index.js";
 import { CONTEXT } from "../core/durable.js";
 import type { Logger } from "../core/log.js";
 import { Approval } from "../extensions/approvals/index.js";
+import { Binding } from "../extensions/policy/index.js";
 import type { ChatAdapter, ChatEvent } from "./adapter.js";
 
 type RoutesState = {
@@ -250,6 +251,7 @@ export function startChat(options: ChatOptions): Chat {
 				conversation: conversation.id,
 				profile,
 			};
+			(await tx.doc(Binding, conversation.id)).profile = profile;
 		}, CONTEXT);
 		return conversation;
 	};
@@ -362,6 +364,16 @@ export function startChat(options: ChatOptions): Chat {
 							stored.conversation as ConversationId,
 							CONTEXT,
 						);
+			// Conversations made before tern.binding existed (#42) get one now.
+			if (
+				existing !== undefined &&
+				stored !== undefined &&
+				!(await harness.snapshot(Binding, existing.id, CONTEXT))?.profile
+			) {
+				await harness.commit(async (tx) => {
+					(await tx.doc(Binding, existing.id)).profile = stored.profile;
+				}, CONTEXT);
+			}
 			const state = new Route(route, stored?.profile ?? profile, options);
 			routes.set(route, state);
 			await state.bind(existing ?? (await create(route, profile)));

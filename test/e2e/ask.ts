@@ -11,6 +11,7 @@ import {
 import { CONTEXT } from "../../src/core/durable.js";
 import { SpendDoc } from "../../src/core/spend.js";
 import { startTern } from "../../src/core/start.js";
+import { Binding } from "../../src/extensions/policy/index.js";
 import { freePort } from "../unit/core/start-helpers.js";
 
 export const QUESTION =
@@ -74,7 +75,7 @@ export async function ask(
 		);
 		writeFileSync(
 			join(dir, "profiles/assistant.yaml"),
-			`name: assistant\ndescription: test\npersona: test\nmodel:\n  primary: default\n${profile}`,
+			`name: assistant\ndescription: test\npersona: test\ntools:\n  add: allow\nmodel:\n  primary: default\n${profile}`,
 		);
 		const tern = await startTern({
 			configPath: join(dir, "tern.yaml"),
@@ -88,6 +89,10 @@ export async function ask(
 			const root = await harness.root(CONTEXT, {
 				agent: { model: { provider: ref.provider, modelId: ref.id } },
 			});
+			// Tool calls follow the bound profile's policy (#42).
+			await harness.commit(async (tx) => {
+				(await tx.doc(Binding, root.id)).profile = "assistant";
+			}, CONTEXT);
 			const submission = await root.submit(
 				{ type: "input", content: QUESTION },
 				CONTEXT,

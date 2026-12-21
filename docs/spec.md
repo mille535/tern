@@ -276,7 +276,7 @@ The agent holds the secrets and the state; confined tool processes in the same c
 
 ### How durable state is laid out
 
-- **Conversations**: one per chat route (DM, thread, or user in a shared channel), one per cron fire, one per subagent. Each stores its profile binding in a `tern.binding` document.
+- **Conversations**: one per chat route (DM, thread, or user in a shared channel), one per cron fire, one per subagent. Each stores its profile binding in a `tern.binding` conversation document (`{ profile, unattended?: { allowApprovals } }`), written in the commit that records its route; the tool policy gate reads it.
 - **Session documents**: `tern.cron` (job registry), `tern.tasks` (index of open tasks across conversations), `tern.memory` (core memory per profile and user), `tern.routes` (chat route to conversation index).
 - **Tasks**: `tern.cron-job` (one long-lived task per job), `tern.deliver` (retrying outbound delivery), `tern.extract-memory` (boundary extraction), `tern.task-worker` (subagent runs on handed-off task steps), plus pi durable’s built-in generation, tool and compaction tasks.
 - **Signals**: `tern.approval` (button press or CLI answer: `{ allow, by }`, keyed by a SHA-256 digest of the tool name and exact arguments; no answer by `approvals.chatExpiryMinutes` blocks the call). Stop from chat needs no signal: every chat adapter runs in the agent process, so `/stop` calls the conversation's `abort()`.
@@ -588,6 +588,7 @@ budget: { dailyUsd: 5, maxTurnsPerRun: 50 }
 - A trailing `*` matches a tool family (`task_*`).
 - In unattended runs (cron, background subagents), `approve` resolves to deny unless the cron job sets `allowApprovals: true`.
 - Subagents get the intersection of their own profile’s policy and the caller’s, so delegation can never widen access.
+- **Enforcement.** A `beforeTool` gate installed in every Tern process decides each call from the policy of the profile in its conversation's `tern.binding`. A conversation with no binding, or bound to a profile without a policy, has every call refused. A denied or unlisted tool is answered the same way, naming only the tool and profile ("Tool `bash` is not allowed for profile `assistant`."), so the model learns neither the patterns nor which tools exist. The log records the tool, profile and matching rule (`bash deny[0]`, `read default`, `unlisted`), never the arguments. A call parked for approval is decided again whenever it wakes, so a policy tightened before a restart also blocks calls already waiting.
 
 ### Environment variables and secrets
 

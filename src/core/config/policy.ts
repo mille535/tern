@@ -11,9 +11,18 @@ interface Rule {
 	readonly deny: readonly RegExp[];
 }
 
+/** A decision and the rule that made it, for logs: never the call's arguments. */
+export interface Explained {
+	readonly decision: Decision;
+	/** `unlisted`, or `<key> default`, `<key> deny[i]`, `<key> approve[i]`. */
+	readonly rule: string;
+}
+
 export interface CompiledPolicy {
 	/** The decision for one call. `args` is matched as the spec describes. */
 	decide(tool: string, args: unknown): Decision;
+	/** decide(), with the rule that matched. */
+	explain(tool: string, args: unknown): Explained;
 	/** The rules as written, sorted by key, for `tern config check`. */
 	readonly rules: readonly Rule[];
 }
@@ -95,20 +104,26 @@ export function compilePolicy(
 		.map((r) => ({ prefix: r.key.slice(0, -1), rule: r }))
 		.sort((a, b) => b.prefix.length - a.prefix.length);
 
+	const explain = (tool: string, args: unknown): Explained => {
+		const rule =
+			exact.get(tool) ?? families.find((f) => tool.startsWith(f.prefix))?.rule;
+		if (rule === undefined) return { decision: "deny", rule: "unlisted" };
+		const byDefault = { decision: rule.default, rule: `${rule.key} default` };
+		if (rule.deny.length === 0 && rule.approve.length === 0) return byDefault;
+		const subject = policySubject(tool, args);
+		const deny = rule.deny.findIndex((re) => re.test(subject));
+		if (deny >= 0)
+			return { decision: "deny", rule: `${rule.key} deny[${deny}]` };
+		const approve = rule.approve.findIndex((re) => re.test(subject));
+		if (approve >= 0) {
+			return { decision: "approve", rule: `${rule.key} approve[${approve}]` };
+		}
+		return byDefault;
+	};
+
 	return {
 		rules,
-		decide(tool, args) {
-			const rule =
-				exact.get(tool) ??
-				families.find((f) => tool.startsWith(f.prefix))?.rule;
-			if (rule === undefined) return "deny";
-			if (rule.deny.length === 0 && rule.approve.length === 0) {
-				return rule.default;
-			}
-			const subject = policySubject(tool, args);
-			if (rule.deny.some((re) => re.test(subject))) return "deny";
-			if (rule.approve.some((re) => re.test(subject))) return "approve";
-			return rule.default;
-		},
+		explain,
+		decide: (tool, args) => explain(tool, args).decision,
 	};
 }

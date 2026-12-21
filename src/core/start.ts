@@ -4,7 +4,9 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import type { Extension, Report } from "@earendil-works/pi-durable";
+import { policyExtension } from "../extensions/policy/index.js";
 import { loadConfig } from "./config/index.js";
+import { compilePolicy } from "./config/policy.js";
 import { type Durable, type DurableOptions, openDurable } from "./durable.js";
 import { type HealthServer, startHealth } from "./health.js";
 import { type DataDirLock, DataDirLockedError, lockDataDir } from "./lock.js";
@@ -78,7 +80,20 @@ export async function startTern(options: StartOptions): Promise<Tern> {
 		});
 		const durable = await openDurable({
 			file: join(dataDir, "tern.db"),
-			extensions: options.extensions ?? [],
+			// Every Tern decides tool calls by profile policy (TOOL-5).
+			extensions: [
+				policyExtension({
+					policies: new Map(
+						[...config.profiles].map(([name, p]) => [
+							name,
+							compilePolicy(p.tools),
+						]),
+					),
+					expiryMs: config.main.approvals.chatExpiryMinutes * 60_000,
+					log,
+				}),
+				...(options.extensions ?? []),
+			],
 			models: built.models,
 			compaction: built.compaction,
 			onReport: (report) => log.warn("durable report", reportFields(report)),

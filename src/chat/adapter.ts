@@ -23,13 +23,31 @@ export type ChatEvent =
 			readonly choice: string;
 	  };
 
+/** The platform refused a message for good (such as missing permissions); retrying cannot help. */
+export class PermanentSendError extends Error {
+	override readonly name = "PermanentSendError";
+}
+
+export interface SendOptions {
+	/**
+	 * The same key on a repeated send means the same message: a platform that can
+	 * (Discord's nonce) posts it once, so a delivery rerun after a crash is not doubled.
+	 */
+	readonly key?: string;
+}
+
 export interface ChatAdapter {
 	/** Starts delivering events; resolves once the adapter is listening. */
 	start(onEvent: (event: ChatEvent) => Promise<void>): Promise<void>;
-	/** Posts a message and returns its id. */
-	send(route: string, text: string): Promise<string>;
+	/**
+	 * Posts a message and returns its id. A platform with a length limit splits a
+	 * long message or attaches it, and returns the last part's id.
+	 */
+	send(route: string, text: string, options?: SendOptions): Promise<string>;
 	/** Replaces the text of a message `send()` returned. */
 	edit(route: string, id: string, text: string): Promise<void>;
+	/** Deletes a message `send()` returned, such as a finished status message. */
+	remove(route: string, id: string): Promise<void>;
 	/** Sends a file and returns its message id. */
 	attach(route: string, name: string, bytes: Uint8Array): Promise<string>;
 	/** Shows a question with buttons; the answer arrives as a `choice` event with the returned prompt id. */

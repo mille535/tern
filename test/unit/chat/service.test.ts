@@ -6,7 +6,6 @@ import {
 	type FauxResponseStep,
 	fauxAssistantMessage,
 	fauxProvider,
-	fauxText,
 	fauxToolCall,
 } from "@earendil-works/pi-ai";
 import {
@@ -29,6 +28,10 @@ import {
 	openDurable,
 } from "../../../src/core/durable.js";
 import { createLogger } from "../../../src/core/log.js";
+import {
+	deliverExtension,
+	deliveries,
+} from "../../../src/extensions/deliver/index.js";
 import {
 	Binding,
 	policyExtension,
@@ -113,6 +116,7 @@ async function setup(
 			cleanup.push(() => rmSync(d, { recursive: true, force: true }));
 			return join(d, "tern.db");
 		})();
+	const delivery = deliveries();
 	const durable: Durable = await openDurable({
 		file,
 		models,
@@ -125,6 +129,10 @@ async function setup(
 				log: createLogger("error", () => {}),
 			}),
 			defineExtension({ name: "test-tools", tools: [deploy] }),
+			deliverExtension({
+				deliveries: delivery,
+				log: createLogger("error", () => {}),
+			}),
 		],
 		onReport: () => {},
 		...(options.compaction ? { compaction: options.compaction } : {}),
@@ -148,6 +156,7 @@ async function setup(
 		profiles: config.profiles,
 		model: () => ({ provider: "faux", modelId: faux.getModel().id }),
 		log: createLogger("error", () => {}),
+		deliveries: delivery,
 		...options.chat,
 	});
 	let closed = false;
@@ -169,6 +178,15 @@ async function setup(
 		file,
 		close,
 	};
+}
+
+/** Yields until `check` holds, for at most 5 seconds. */
+async function until(check: () => boolean) {
+	const deadline = Date.now() + 5_000;
+	while (!check()) {
+		if (Date.now() > deadline) throw new Error("condition not reached");
+		await new Promise((r) => setTimeout(r, 10));
+	}
 }
 
 const routeOf = async (harness: Harness) =>
@@ -207,18 +225,44 @@ describe("startChat", () => {
 		).toEqual({ profile: "assistant" });
 	});
 
-	it("streams a long answer by editing the same message", async () => {
-		const faux2 = await setup();
-		faux2.faux.setResponses([
-			fauxAssistantMessage(fauxText("word ".repeat(400).trim())),
+	it("shows a status message while working, posts the answer, then removes the status (CHAT-4)", async () => {
+		const { faux, adapter } = await setup();
+		const answer = held("word ".repeat(400).trim());
+		faux.setResponses([answer.step]);
+		await adapter.say(ROUTE, "talk");
+		await adapter.waitFor("Thinking…");
+		// The answer is not streamed into the chat as it is written.
+		await new Promise((r) => setTimeout(r, 100));
+		expect(adapter.history).toEqual(["send Thinking…"]);
+		answer.release();
+		await adapter.waitFor("word word");
+		await until(() => adapter.history.length === 3);
+		expect(adapter.history).toEqual([
+			"send Thinking…",
+			`send ${"word ".repeat(400).trim()}`,
+			"remove Thinking…",
 		]);
-		await faux2.adapter.say(ROUTE, "talk");
-		await faux2.adapter.waitFor("word word");
-		await new Promise((r) => setTimeout(r, 300));
-		expect(faux2.adapter.messages.size).toBe(1);
-		expect([...faux2.adapter.messages.values()][0]).toBe(
-			"word ".repeat(400).trim(),
-		);
+		expect(adapter.keys).toEqual([
+			expect.stringMatching(/^tern\.deliver:\d+$/),
+		]);
+	});
+
+	it("names the tool a run waits on in its status", async () => {
+		const { faux, adapter } = await setup();
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("deploy", { service: "web" }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("Deployed."),
+		]);
+		await adapter.say(ROUTE, "deploy web");
+		await adapter.waitFor("Approve?");
+		expect(adapter.history).toContain("edit Waiting to run `deploy`…");
+		const [prompt] = [...adapter.prompts.keys()];
+		await adapter.choose(ROUTE, prompt as string, "yes");
+		await adapter.waitFor("Deployed.");
+		await until(() => adapter.history.at(-1)?.startsWith("remove ") ?? false);
+		expect([...adapter.messages.values()]).toEqual(["Deployed."]);
 	});
 
 	it("queues a message sent while busy and answers it next (CHAT-3)", async () => {

@@ -35,6 +35,7 @@ discord:
         - id: "000000000000000000"
           profile: researcher
           freeResponse: false
+  attachAboveChars: 10000                         # longer answers go as answer.md; shorter split at 2,000
   sessions:
     perUserInSharedChannels: true                # one conversation per user in shared channels
     idleResetHours: 6                            # start afresh after this long without messages

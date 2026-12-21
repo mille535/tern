@@ -1,6 +1,7 @@
 // The local CLI adapter (CHAT-8): one route, lines in, text out. Edits that
 // extend a message, as streaming does, print only the new text; any other edit
-// prints the message again. The person at the terminal is an owner (#7).
+// prints the message again; removing a message cannot unprint it. The person
+// at the terminal is an owner (#7).
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import type { ChatAdapter, ChatEvent, Sender } from "../adapter.js";
@@ -89,6 +90,12 @@ export function cliAdapter(options: CliOptions): ChatAdapter {
 			close();
 			write(text);
 			open = id;
+		},
+		// Printed text stays printed; the message is only forgotten.
+		async remove(r, id) {
+			check(r);
+			if (!texts.delete(id)) throw new Error(`no message ${id}`);
+			if (open === id) close();
 		},
 		async attach(r, name, bytes) {
 			check(r);

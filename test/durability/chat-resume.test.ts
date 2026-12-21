@@ -67,7 +67,11 @@ describe("tern chat after a crash", () => {
 		const killed = chat(config);
 		await killed.waitFor("Tern chat, profile assistant.");
 		killed.child.stdin?.write("hi\n");
-		await killed.waitFor("Hello from ");
+		// Answers are no longer printed as they are written (#41, Q2): wait for
+		// the status line and the request the stub holds open mid-answer.
+		await killed.waitFor("Thinking…");
+		while (first.requests.length === 0)
+			await new Promise((r) => setTimeout(r, 20));
 		// Let the partial answer reach storage, then kill without any shutdown.
 		await new Promise((r) => setTimeout(r, 1500));
 		killed.child.kill("SIGKILL");
@@ -78,6 +82,8 @@ describe("tern chat after a crash", () => {
 		const resumed = chat(config);
 		await resumed.waitFor("Hello from the stub.");
 		resumed.child.stdin?.end();
+		// The answer is printed once, whole.
+		expect(resumed.out().split("Hello from the stub.")).toHaveLength(2);
 		expect((await resumed.exit).code).toBe(0);
 		// Nothing was typed this time: the request carries the first run's message.
 		expect(second.requests).toHaveLength(1);

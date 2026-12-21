@@ -58,6 +58,7 @@ export const MainConfigSchema = obj({
 					),
 				}),
 			),
+			attachAboveChars: positive,
 			sessions: obj({
 				perUserInSharedChannels: bool(),
 				idleResetHours: num({ exclusiveMinimum: 0 }),

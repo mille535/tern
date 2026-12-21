@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { ChatEvent } from "../../../../src/chat/adapter.js";
 import { intentsFor } from "../../../../src/chat/discord/gateway.js";
 import {
+	ATTACHED,
 	type DiscordAccess,
 	discordAdapter,
 	discordProfile,
+	nonceFor,
 	RATE_LIMIT,
 	SLOW_DOWN,
 } from "../../../../src/chat/discord/index.js";
+import { DISCORD_LIMIT } from "../../../../src/chat/discord/split.js";
 import { createLogger } from "../../../../src/core/log.js";
 import { adapterConformance, type Subject } from "../conformance.js";
 import { fakeGateway } from "./fake-gateway.js";
@@ -407,6 +410,97 @@ describe("Discord adapter lifecycle", () => {
 			"one",
 			"two",
 		]);
+	});
+});
+
+describe("Discord long answers and delivery keys (CHAT-4)", () => {
+	const DM = `discord:dm:${OWNER}`;
+	const tenThousand = Array.from({ length: 20 }, (_, i) =>
+		`Paragraph ${i}. ${"some words here ".repeat(30)}`.slice(0, 498),
+	).join("\n\n");
+
+	it("sends a 10,000-character answer as split messages, each within the limit", async () => {
+		const t = make();
+		await t.start();
+		const text = tenThousand.padEnd(10_000, ".");
+		expect(text.length).toBe(10_000);
+		const last = await t.adapter.send(DM, text);
+		const posted = t.fake.posted(`dm-${OWNER}`);
+		expect(posted.length).toBeGreaterThanOrEqual(5);
+		expect(posted.every((m) => (m.content?.length ?? 0) <= DISCORD_LIMIT)).toBe(
+			true,
+		);
+		expect(posted.every((m) => m.file === undefined)).toBe(true);
+		expect(posted.at(-1)?.id).toBe(last);
+		expect(posted.map((m) => m.content).join("\n\n")).toBe(text);
+	});
+
+	it("attaches a longer answer as answer.md", async () => {
+		const t = make();
+		await t.start();
+		const text = `${tenThousand}\n\n${"more ".repeat(200)}`;
+		expect(text.length).toBeGreaterThan(10_000);
+		await t.adapter.send(DM, text);
+		const posted = t.fake.posted(`dm-${OWNER}`);
+		expect(posted).toHaveLength(1);
+		expect(posted[0]?.content).toBe(ATTACHED);
+		expect(posted[0]?.file?.name).toBe("answer.md");
+		expect(new TextDecoder().decode(posted[0]?.file?.bytes)).toBe(text);
+	});
+
+	it("takes the attachment threshold from its options", async () => {
+		const fake = fakeGateway();
+		const adapter = discordAdapter({
+			gateway: fake.gateway,
+			access: ACCESS,
+			log: createLogger("error", () => {}),
+			attachAboveChars: 100,
+		});
+		await adapter.start(async () => {});
+		await adapter.send(DM, "x".repeat(101));
+		expect(fake.posted(`dm-${OWNER}`)[0]?.file?.name).toBe("answer.md");
+	});
+
+	it("sends each part with a nonce from the key, so a repeat posts nothing new", async () => {
+		const t = make();
+		await t.start();
+		const text = `${"a".repeat(1_500)}\n\n${"b".repeat(1_500)}`;
+		const first = await t.adapter.send(DM, text, { key: "tern.deliver:7" });
+		const posted = t.fake.posted(`dm-${OWNER}`);
+		expect(posted.map((m) => m.nonce)).toEqual([
+			nonceFor("tern.deliver:7", 0),
+			nonceFor("tern.deliver:7", 1),
+		]);
+		expect(posted.every((m) => (m.nonce?.length ?? 0) <= 25)).toBe(true);
+		const again = await t.adapter.send(DM, text, { key: "tern.deliver:7" });
+		expect(again).toBe(first);
+		expect(t.fake.posted(`dm-${OWNER}`)).toHaveLength(2);
+		await t.adapter.send(DM, "plain");
+		expect(t.fake.posted(`dm-${OWNER}`).at(-1)?.nonce).toBeUndefined();
+		expect(nonceFor("tern.deliver:7", 0)).not.toBe(
+			nonceFor("tern.deliver:8", 0),
+		);
+	});
+
+	it("removes a message it sent, and refuses one it did not", async () => {
+		const t = make();
+		await t.start();
+		const id = await t.adapter.send(DM, "Thinking…");
+		await t.adapter.remove(DM, id);
+		expect(t.fake.removed).toEqual(["Thinking…"]);
+		await expect(t.adapter.remove(DM, id)).rejects.toThrow(
+			"was not sent by Tern",
+		);
+	});
+
+	it("cuts an edit longer than the limit", async () => {
+		const t = make();
+		await t.start();
+		const id = await t.adapter.send(DM, "short");
+		await t.adapter.edit(DM, id, "y".repeat(3_000));
+		const content = t.fake.posted(`dm-${OWNER}`)[0]?.content ?? "";
+		expect(content).toHaveLength(DISCORD_LIMIT);
+		expect(content.endsWith("…")).toBe(true);
 	});
 });
 

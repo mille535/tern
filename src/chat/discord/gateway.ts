@@ -7,6 +7,7 @@ import {
 	ButtonBuilder,
 	ButtonStyle,
 	Client,
+	DiscordAPIError,
 	Events,
 	GatewayIntentBits,
 	type Interaction,
@@ -14,6 +15,7 @@ import {
 	Partials,
 } from "discord.js";
 import type { Logger } from "../../core/log.js";
+import { PermanentSendError } from "../adapter.js";
 
 /** A message as the adapter needs it. */
 export interface Inbound {
@@ -44,6 +46,8 @@ export interface Outbound {
 	readonly content?: string;
 	/** A message in the same channel this one answers. */
 	readonly replyTo?: string;
+	/** Up to 25 characters; Discord posts a repeat with the same nonce once (`enforce_nonce`). */
+	readonly nonce?: string;
 	readonly file?: { readonly name: string; readonly bytes: Uint8Array };
 	readonly buttons?: readonly {
 		readonly customId: string;
@@ -66,6 +70,7 @@ export interface DiscordGateway {
 	/** Posts to a channel; returns the message id. */
 	send(channelId: string, message: Outbound): Promise<string>;
 	edit(channelId: string, messageId: string, content: string): Promise<void>;
+	remove(channelId: string, messageId: string): Promise<void>;
 	close(): Promise<void>;
 }
 
@@ -83,6 +88,22 @@ export function intentsFor(freeResponse: boolean): Intent[] {
 	return freeResponse ? [...base, "MessageContent"] : base;
 }
 
+/**
+ * Discord's 4xx answers (other than rate limits, which discord.js waits out)
+ * mean the message can never be sent, such as Missing Permissions.
+ */
+function refused(error: unknown): never {
+	if (
+		error instanceof DiscordAPIError &&
+		error.status >= 400 &&
+		error.status < 500 &&
+		error.status !== 429
+	) {
+		throw new PermanentSendError(`Discord refused it (${error.code})`);
+	}
+	throw error;
+}
+
 /** The discord.js gateway. `token` is read at connect; it is never logged. */
 export function discordGateway(options: {
 	readonly token: () => string;
@@ -95,9 +116,9 @@ export function discordGateway(options: {
 		partials: [Partials.Channel],
 	});
 	const channel = async (id: string) => {
-		const found = await client.channels.fetch(id);
+		const found = await client.channels.fetch(id).catch(refused);
 		if (found === null || !found.isSendable()) {
-			throw new Error(`channel ${id} cannot receive messages`);
+			throw new PermanentSendError(`channel ${id} cannot receive messages`);
 		}
 		return found;
 	};
@@ -156,43 +177,54 @@ export function discordGateway(options: {
 		},
 		async send(channelId, message) {
 			const target = await channel(channelId);
-			const sent = await target.send({
-				...(message.content === undefined ? {} : { content: message.content }),
-				...(message.replyTo === undefined
-					? {}
-					: {
-							reply: {
-								messageReference: message.replyTo,
-								failIfNotExists: false,
-							},
-						}),
-				files:
-					message.file === undefined
-						? []
-						: [
-								new AttachmentBuilder(Buffer.from(message.file.bytes), {
-									name: message.file.name,
-								}),
-							],
-				components:
-					message.buttons === undefined
-						? []
-						: [
-								new ActionRowBuilder<ButtonBuilder>().addComponents(
-									message.buttons.map((b) =>
-										new ButtonBuilder()
-											.setCustomId(b.customId)
-											.setLabel(b.label)
-											.setStyle(ButtonStyle.Secondary),
+			const sent = await target
+				.send({
+					...(message.content === undefined
+						? {}
+						: { content: message.content }),
+					...(message.nonce === undefined
+						? {}
+						: { nonce: message.nonce, enforceNonce: true }),
+					...(message.replyTo === undefined
+						? {}
+						: {
+								reply: {
+									messageReference: message.replyTo,
+									failIfNotExists: false,
+								},
+							}),
+					files:
+						message.file === undefined
+							? []
+							: [
+									new AttachmentBuilder(Buffer.from(message.file.bytes), {
+										name: message.file.name,
+									}),
+								],
+					components:
+						message.buttons === undefined
+							? []
+							: [
+									new ActionRowBuilder<ButtonBuilder>().addComponents(
+										message.buttons.map((b) =>
+											new ButtonBuilder()
+												.setCustomId(b.customId)
+												.setLabel(b.label)
+												.setStyle(ButtonStyle.Secondary),
+										),
 									),
-								),
-							],
-			});
+								],
+				})
+				.catch(refused);
 			return sent.id;
 		},
 		async edit(channelId, messageId, content) {
 			const target = await channel(channelId);
-			await target.messages.edit(messageId, { content });
+			await target.messages.edit(messageId, { content }).catch(refused);
+		},
+		async remove(channelId, messageId) {
+			const target = await channel(channelId);
+			await target.messages.delete(messageId).catch(refused);
 		},
 		async close() {
 			await client.destroy();

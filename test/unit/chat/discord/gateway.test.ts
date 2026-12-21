@@ -24,6 +24,8 @@ const state = vi.hoisted(() => ({
 	sent: [] as unknown[],
 	edits: [] as unknown[],
 	tokens: [] as string[],
+	deleted: [] as unknown[],
+	sendError: undefined as Error | undefined,
 }));
 
 vi.mock("discord.js", async (importOriginal) => {
@@ -42,12 +44,16 @@ vi.mock("discord.js", async (importOriginal) => {
 				id,
 				isSendable: () => state.sendable,
 				send: async (payload: unknown) => {
+					if (state.sendError) throw state.sendError;
 					state.sent.push(payload);
 					return { id: `sent-${state.sent.length}` };
 				},
 				messages: {
 					edit: async (messageId: string, payload: unknown) => {
 						state.edits.push({ id, messageId, payload });
+					},
+					delete: async (messageId: string) => {
+						state.deleted.push({ id, messageId });
 					},
 				},
 			}),
@@ -67,13 +73,18 @@ vi.mock("discord.js", async (importOriginal) => {
 	return { ...real, Client: FakeClient };
 });
 
-const { Events, GatewayIntentBits, Partials } = await import("discord.js");
+const { DiscordAPIError, Events, GatewayIntentBits, Partials } = await import(
+	"discord.js"
+);
+const { PermanentSendError } = await import("../../../../src/chat/adapter.js");
 
 afterEach(() => {
 	state.clients.length = 0;
 	state.sent.length = 0;
 	state.edits.length = 0;
 	state.tokens.length = 0;
+	state.deleted.length = 0;
+	state.sendError = undefined;
 	state.sendable = true;
 	state.loginError = undefined;
 });
@@ -226,12 +237,59 @@ describe("discordGateway", () => {
 		expect(await gateway.dmChannel("u9")).toBe("dm-of-u9");
 	});
 
-	it("refuses a channel it cannot send to", async () => {
+	it("refuses a channel it cannot send to, for good", async () => {
 		const { gateway, ready } = connect();
 		await ready;
 		state.sendable = false;
+		const error = await gateway.send("c1", { content: "x" }).catch((e) => e);
+		expect(error).toBeInstanceOf(PermanentSendError);
+		expect(String(error)).toContain("channel c1 cannot receive messages");
+	});
+
+	it("sends a nonce Discord enforces, and deletes messages", async () => {
+		const { gateway, ready } = connect();
+		await ready;
+		await gateway.send("c1", { content: "x", nonce: "n-1" });
+		await gateway.send("c1", { content: "y" });
+		expect(state.sent[0]).toMatchObject({ nonce: "n-1", enforceNonce: true });
+		expect(state.sent[1]).not.toHaveProperty("nonce");
+		await gateway.remove("c1", "m7");
+		expect(state.deleted).toEqual([{ id: "c1", messageId: "m7" }]);
+	});
+
+	it.each([
+		[403, 50013, true],
+		[404, 10003, true],
+		[429, 0, false],
+		[500, 0, false],
+	])(
+		"treats Discord's %i as permanent: %s",
+		async (status, code, permanent) => {
+			const { gateway, ready } = connect();
+			await ready;
+			state.sendError = new DiscordAPIError(
+				{ code, message: "nope" },
+				code,
+				status,
+				"POST",
+				"https://discord.invalid/api",
+				{},
+			);
+			const error = await gateway.send("c1", { content: "x" }).catch((e) => e);
+			expect(error instanceof PermanentSendError).toBe(permanent);
+			if (permanent)
+				expect(String(error)).toBe(
+					`PermanentSendError: Discord refused it (${code})`,
+				);
+		},
+	);
+
+	it("passes other send errors through for a retry", async () => {
+		const { gateway, ready } = connect();
+		await ready;
+		state.sendError = new TypeError("fetch failed");
 		await expect(gateway.send("c1", { content: "x" })).rejects.toThrow(
-			"channel c1 cannot receive messages",
+			TypeError,
 		);
 	});
 

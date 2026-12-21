@@ -1,7 +1,7 @@
 # feat(chat): Discord routing, channel profiles and session rules
 Labels: M1, feature
 
-**Spec:** CHAT-2, PROF-2; Message flow step 2; `discord.sessions`. **Depends on:** the Discord adapter issue.
+**Spec:** CHAT-2, PROF-2; Message flow step 2; `discord.sessions`. **Depends on:** #39.
 
 ## Tasks
 - Routes:

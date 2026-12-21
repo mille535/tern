@@ -1,7 +1,7 @@
 # feat(chat): status message, durable delivery and outbound redaction
 Labels: M1, feature, security
 
-**Spec:** CHAT-4; Message flow step 5; Security model (Secret exfiltration). **Depends on:** the Discord adapter issue.
+**Spec:** CHAT-4; Message flow step 5; Security model (Secret exfiltration). **Depends on:** #39.
 
 ## Tasks
 - While a run works, one status message is edited with progress (thinking, tool in use, subagents running). The answer is then posted, not streamed into the status message.

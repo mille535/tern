@@ -1,7 +1,7 @@
 # feat(chat): slash commands for M1
 Labels: M1, feature
 
-**Spec:** CHAT-5 (M1 subset). **Depends on:** the Discord adapter and routing issues, #24.
+**Spec:** CHAT-5 (M1 subset). **Depends on:** #39, #40, #24.
 
 ## Tasks
 - Register and handle these Discord application commands. The CLI keeps its `/`-prefixed equivalents.

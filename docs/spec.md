@@ -628,7 +628,7 @@ flowchart LR
 ```
 *Six milestones; the MVP gate falls once the sandbox lands.*
 
-Each milestone ends with a tagged pre-release and passing durability tests. Work inside a milestone is tracked as GitHub issues labelled with requirement IDs.
+Each milestone ends with a tagged 0.x release (a minor version bump, published as a normal GitHub release; versions below 1.0 already mark Tern as pre-stable) and passing durability tests. Work inside a milestone is tracked as GitHub issues labelled with requirement IDs.
 
 ## Open questions
 

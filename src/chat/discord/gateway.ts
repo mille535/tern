@@ -17,12 +17,18 @@ import type { Logger } from "../../core/log.js";
 
 /** A message as the adapter needs it. */
 export interface Inbound {
+	readonly id: string;
 	readonly authorId: string;
 	/** Sent by a bot, this one included. */
 	readonly fromBot: boolean;
 	/** Undefined in a DM. */
 	readonly guildId: string | undefined;
 	readonly channelId: string;
+	/** The channel a thread belongs to; undefined outside threads. */
+	readonly parentId: string | undefined;
+	/** The message mentions this bot. */
+	readonly mentioned: boolean;
+	/** The text, without mentions of this bot. */
 	readonly content: string;
 }
 
@@ -36,6 +42,8 @@ export interface Press {
 
 export interface Outbound {
 	readonly content?: string;
+	/** A message in the same channel this one answers. */
+	readonly replyTo?: string;
 	readonly file?: { readonly name: string; readonly bytes: Uint8Array };
 	readonly buttons?: readonly {
 		readonly customId: string;
@@ -96,12 +104,23 @@ export function discordGateway(options: {
 	return {
 		async connect(handlers) {
 			client.on(Events.MessageCreate, (message: Message) => {
+				const me = client.user?.id;
+				const thread = message.channel.isThread() ? message.channel : undefined;
 				handlers.message({
+					id: message.id,
 					authorId: message.author.id,
 					fromBot: message.author.bot,
 					guildId: message.guildId ?? undefined,
 					channelId: message.channelId,
-					content: message.content,
+					parentId: thread?.parentId ?? undefined,
+					mentioned: me !== undefined && message.mentions.users.has(me),
+					content:
+						me === undefined
+							? message.content
+							: message.content
+									.replaceAll(`<@${me}>`, "")
+									.replaceAll(`<@!${me}>`, "")
+									.trim(),
 				});
 			});
 			client.on(Events.InteractionCreate, (interaction: Interaction) => {
@@ -139,6 +158,14 @@ export function discordGateway(options: {
 			const target = await channel(channelId);
 			const sent = await target.send({
 				...(message.content === undefined ? {} : { content: message.content }),
+				...(message.replyTo === undefined
+					? {}
+					: {
+							reply: {
+								messageReference: message.replyTo,
+								failIfNotExists: false,
+							},
+						}),
 				files:
 					message.file === undefined
 						? []

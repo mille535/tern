@@ -7,6 +7,7 @@ import { discordGateway } from "../../../../src/chat/discord/gateway.js";
 import { createLogger } from "../../../../src/core/log.js";
 
 const TOKEN = ["fake", "discord", "token"].join(".");
+const BOT = "500000000000000001";
 
 interface Sent {
 	content?: string;
@@ -52,6 +53,7 @@ vi.mock("discord.js", async (importOriginal) => {
 			}),
 		};
 		users = { createDM: async (userId: string) => ({ id: `dm-of-${userId}` }) };
+		user = { id: "500000000000000001" };
 		async login(token: string) {
 			if (state.loginError) throw state.loginError;
 			state.tokens.push(token);
@@ -120,35 +122,54 @@ describe("discordGateway", () => {
 		expect(state.tokens).toEqual([TOKEN]);
 	});
 
-	it("passes messages on as Inbound", async () => {
+	it("passes messages on as Inbound, without mentions of the bot", async () => {
 		const { ready, client, messages } = connect();
 		await ready;
+		const mentions = (...ids: string[]) => ({
+			users: new Map(ids.map((id) => [id, {}])),
+		});
+		const channel = (parentId?: string) => ({
+			isThread: () => parentId !== undefined,
+			parentId,
+		});
 		client.emit(Events.MessageCreate, {
+			id: "m1",
 			author: { id: "u1", bot: false },
 			guildId: null,
 			channelId: "c1",
+			channel: channel(),
+			mentions: mentions(),
 			content: "hello",
 		});
 		client.emit(Events.MessageCreate, {
+			id: "m2",
 			author: { id: "u2", bot: true },
 			guildId: "g1",
-			channelId: "c2",
-			content: "",
+			channelId: "t1",
+			channel: channel("c2"),
+			mentions: mentions(BOT, "u3"),
+			content: `<@${BOT}> look <@!${BOT}> at <@u3>`,
 		});
 		expect(messages).toEqual([
 			{
+				id: "m1",
 				authorId: "u1",
 				fromBot: false,
 				guildId: undefined,
 				channelId: "c1",
+				parentId: undefined,
+				mentioned: false,
 				content: "hello",
 			},
 			{
+				id: "m2",
 				authorId: "u2",
 				fromBot: true,
 				guildId: "g1",
-				channelId: "c2",
-				content: "",
+				channelId: "t1",
+				parentId: "c2",
+				mentioned: true,
+				content: "look  at <@u3>",
 			},
 		]);
 	});
@@ -184,9 +205,14 @@ describe("discordGateway", () => {
 		});
 		await gateway.send("c1", {
 			content: "Run?",
+			replyTo: "m9",
 			buttons: [{ customId: "tern:p:0", label: "Approve" }],
 		});
 		const [text, file, ask] = state.sent as Sent[];
+		expect(text).not.toHaveProperty("reply");
+		expect(ask).toMatchObject({
+			reply: { messageReference: "m9", failIfNotExists: false },
+		});
 		expect(text).toMatchObject({ content: "hi", files: [], components: [] });
 		expect(file?.files[0]?.name).toBe("report.md");
 		expect(ask?.components[0]?.toJSON().components[0]).toMatchObject({

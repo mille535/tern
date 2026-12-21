@@ -1,15 +1,23 @@
-// The `tern` command line: `tern start` runs the agent; `tern chat` runs it with
+// The `tern` command line: `tern start` runs the agent, on Discord when the
+// `discord` section is set; `tern chat` runs it with
 // a chat in the terminal; `tern config check` validates the configuration and
 // prints what it resolves to, with secret sources but never secret values.
 
 import type { Readable } from "node:stream";
 import { parseArgs } from "node:util";
 import { cliAdapter } from "./chat/cli/index.js";
-import { HELP, startChat } from "./chat/service.js";
+import {
+	type DiscordGateway,
+	discordGateway,
+	intentsFor,
+} from "./chat/discord/gateway.js";
+import { discordAdapter, discordProfile } from "./chat/discord/index.js";
+import { type Chat, HELP, startChat } from "./chat/service.js";
 import {
 	ConfigError,
 	type LoadedConfig,
 	loadConfig,
+	readSecret,
 	resolveModelRef,
 	type SecretSource,
 } from "./core/config/index.js";
@@ -26,6 +34,8 @@ export interface Io {
 	readonly onSignal: (handler: () => void) => void;
 	/** Exits the process at once (a second signal during shutdown). */
 	readonly exit: (code: number) => void;
+	/** Builds the Discord connection; tests pass a fake. */
+	readonly discordGateway?: typeof discordGateway;
 }
 
 const USAGE =
@@ -122,23 +132,89 @@ export async function runCli(argv: readonly string[], io: Io): Promise<number> {
 }
 
 async function start(configPath: string, io: Io): Promise<number> {
+	const config = loadConfig(configPath, io.env);
 	const tern = await startTern({ configPath, env: io.env, write: io.stdout });
+	const discord =
+		config.main.discord === undefined
+			? undefined
+			: startDiscord(config, tern, io);
 	let signals = 0;
 	io.onSignal(() => {
 		signals += 1;
-		if (signals === 1) void tern.stop();
-		else {
+		if (signals === 1) {
+			void (async () => {
+				await discord?.chat.close();
+				await tern.stop();
+			})();
+		} else {
 			tern.log.warn("second signal; exiting without a clean shutdown");
 			io.exit(130);
 		}
 	});
+	if (discord === undefined) return tern.done;
+	try {
+		await discord.chat.started;
+	} catch (error) {
+		// The gateway's errors carry no token (chat/discord/gateway.ts).
+		tern.log.error("discord failed to start", {
+			error: error instanceof Error ? error.message : "unknown",
+		});
+		await discord.chat.close().catch(() => {});
+		await tern.stop();
+		return 1;
+	}
+	tern.log.info("discord connected");
+	const first = await Promise.race([
+		discord.ended.then(() => "discord" as const),
+		tern.done.then(() => "tern" as const),
+	]);
+	if (first === "discord" && signals === 0) {
+		tern.log.error("discord connection ended");
+		await discord.chat.close();
+		await tern.stop();
+		return 1;
+	}
 	return tern.done;
 }
 
-/**
- * Runs Tern with the CLI chat on route `cli:<profile>`; logs go to stderr. Like
- * `tern start` it takes the data dir lock, so it cannot run beside one (#7).
- */
+/** Runs the chat service on Discord (CHAT-1, CHAT-2). */
+function startDiscord(
+	config: LoadedConfig,
+	tern: Awaited<ReturnType<typeof startTern>>,
+	io: Io,
+): { chat: Chat; ended: Promise<void> } {
+	const discord = config.main.discord as NonNullable<
+		LoadedConfig["main"]["discord"]
+	>;
+	// Required when `discord` is set, so config loading has checked it.
+	const source = config.secrets.get("discord.token") as SecretSource;
+	const gateway: DiscordGateway = (io.discordGateway ?? discordGateway)({
+		token: () => readSecret(source, io.env),
+		intents: intentsFor(
+			discord.guilds.some((g) => g.channels.some((c) => c.freeResponse)),
+		),
+		log: tern.log,
+	});
+	const adapter = discordAdapter({ gateway, access: discord, log: tern.log });
+	const chat = startChat({
+		harness: tern.durable.harness,
+		adapter,
+		profiles: config.profiles,
+		model: (name) => {
+			const m = tern.models.profileModel(name);
+			return { provider: m.provider, modelId: m.id };
+		},
+		log: tern.log,
+		profileFor: discordProfile(discord, config.main.defaults.profile),
+		resets: {
+			idleHours: discord.sessions.idleResetHours,
+			contextFraction: discord.sessions.resetAtContextFraction,
+			contextWindow: (name) => tern.models.profileModel(name).contextWindow,
+		},
+	});
+	return { chat, ended: adapter.ended };
+}
+
 async function chat(
 	configPath: string,
 	profileName: string | undefined,

@@ -3,8 +3,12 @@
 // follow-ups (CHAT-3), answers stream into one message that is edited as it
 // grows, approval requests become questions whose answers are `tern.approval`
 // signals. After a crash pi durable retries the cut-off request, and the
-// reopened watch shows the rest of the answer.
+// reopened watch shows the rest of the answer. Routes open up front (the CLI)
+// or on their first message (Discord, through `profileFor`); a route starts a
+// new conversation when its profile changed, and with `resets` after idling or
+// once compaction no longer keeps its context small (spec: Session boundaries).
 import {
+	CompactionEntry,
 	type Conversation,
 	type ConversationId,
 	type ConversationView,
@@ -23,7 +27,11 @@ import { Binding } from "../extensions/policy/index.js";
 import type { ChatAdapter, ChatEvent } from "./adapter.js";
 
 type RoutesState = {
-	routes: Record<string, { conversation: number; profile: string }>;
+	/** `lastAt`: the time of the route's latest message, for idle resets. */
+	routes: Record<
+		string,
+		{ conversation: number; profile: string; lastAt?: number }
+	>;
 };
 
 export const RoutesDoc = defineDoc<RoutesState>({
@@ -44,9 +52,22 @@ export interface ChatOptions {
 	/** The model a profile's conversations use: its chain (core/chain.ts). */
 	readonly model: (profile: string) => ModelRef;
 	readonly log: Logger;
+	/** The clock the durable store uses (`HarnessOptions.now`); Date.now by default. */
+	readonly now?: () => number;
+	/** The profile of a route not open yet; undefined ignores its events. */
+	readonly profileFor?: (route: string) => string | undefined;
+	/** When a route starts afresh before its next message (discord.sessions). */
+	readonly resets?: {
+		readonly idleHours: number;
+		readonly contextFraction: number;
+		/** The context window of a profile's model, in tokens. */
+		readonly contextWindow: (profile: string) => number;
+	};
 }
 
 export interface Chat {
+	/** Resolves once the adapter is listening; rejects if it cannot start. */
+	readonly started: Promise<void>;
 	/** Binds `route` to its conversation, creating one for `profile` if it has none. */
 	open(route: string, profile: string): Promise<void>;
 	close(): Promise<void>;
@@ -86,8 +107,33 @@ function callArguments(view: ConversationView, callId: string): unknown {
 	return undefined;
 }
 
+/**
+ * Tokens the newest request after a compaction used, or 0 before any: the
+ * context reset applies once compaction no longer keeps the context small
+ * (spec: Session boundaries).
+ */
+function tokensAfterCompaction(view: ConversationView | undefined): number {
+	let compacted = false;
+	let tokens = 0;
+	for (const entry of view?.entries ?? []) {
+		if (entry.kind === CompactionEntry.kind) {
+			compacted = true;
+			tokens = 0;
+		} else if (compacted && entry.kind === "pi.assistant") {
+			const usage = (entry.model?.[0] as { usage?: { totalTokens?: number } })
+				?.usage;
+			if (typeof usage?.totalTokens === "number") tokens = usage.totalTokens;
+		}
+	}
+	return tokens;
+}
+
 class Route {
 	conversation!: Conversation;
+	/** Time of the latest message, when known. */
+	lastAt: number | undefined;
+	/** The newest view, for the context reset. */
+	view: ConversationView | undefined;
 	private stopWatch: (() => Promise<unknown>) | undefined;
 	private live: string | undefined; // id of the message the current answer streams into
 	private streamed = ""; // its text so far
@@ -100,7 +146,7 @@ class Route {
 
 	constructor(
 		readonly id: string,
-		readonly profile: string,
+		public profile: string,
 		private readonly options: ChatOptions,
 	) {}
 
@@ -135,6 +181,7 @@ class Route {
 
 	/** Renders views one at a time, in order; a failure is logged, not thrown. */
 	private queue(view: ConversationView): void {
+		this.view = view;
 		this.rendering = this.rendering
 			.then(() => this.render(view))
 			.catch((error: unknown) =>
@@ -227,14 +274,20 @@ class Route {
 export function startChat(options: ChatOptions): Chat {
 	const { harness, adapter, log } = options;
 	const routes = new Map<string, Route>();
+	const now = options.now ?? Date.now;
 
+	/**
+	 * Gives `route` a new conversation. The route record, the profile binding and
+	 * the first message, if any, are stored in one commit (Message flow step 2);
+	 * a crash before it leaves an unused, empty conversation.
+	 */
 	const create = async (
-		route: string,
+		route: Route,
 		profile: string,
-	): Promise<Conversation> => {
+		first?: string,
+	): Promise<void> => {
 		const p = options.profiles.get(profile);
 		if (p === undefined) throw new Error(`no profile ${profile}`);
-		// A crash before the route commit leaves an unused, empty conversation.
 		const conversation = await harness.createConversation(
 			{
 				ownership: { kind: "ownerless" },
@@ -246,14 +299,59 @@ export function startChat(options: ChatOptions): Chat {
 			},
 			CONTEXT,
 		);
+		route.profile = profile;
+		// Watch first, so the answer to `first` cannot slip past the watch.
+		await route.bind(conversation);
+		const at = now();
 		await harness.commit(async (tx) => {
-			(await tx.doc(RoutesDoc)).routes[route] = {
+			if (first !== undefined) {
+				await conversation.admit(tx, { type: "input", content: first });
+			}
+			(await tx.doc(RoutesDoc)).routes[route.id] = {
 				conversation: conversation.id,
 				profile,
+				...(first === undefined ? {} : { lastAt: at }),
 			};
 			(await tx.doc(Binding, conversation.id)).profile = profile;
 		}, CONTEXT);
-		return conversation;
+		if (first !== undefined) route.lastAt = at;
+	};
+
+	/** Admits a message and records when it came, in one commit. */
+	const submit = async (
+		route: Route,
+		draft: { type: "input"; content: string; whenBusy?: "steer" },
+	): Promise<void> => {
+		const at = now();
+		await harness.commit(async (tx) => {
+			await route.conversation.admit(tx, draft);
+			const stored = (await tx.doc(RoutesDoc)).routes[route.id];
+			if (stored !== undefined) stored.lastAt = at;
+		}, CONTEXT);
+		route.lastAt = at;
+	};
+
+	/** Why the route's next message starts a new conversation, if it does. */
+	const staleBecause = (route: Route): string | undefined => {
+		const profile = options.profileFor?.(route.id);
+		if (profile !== undefined && profile !== route.profile) {
+			return `this channel now uses the ${profile} profile`;
+		}
+		const resets = options.resets;
+		if (resets === undefined) return undefined;
+		if (
+			route.lastAt !== undefined &&
+			now() - route.lastAt >= resets.idleHours * 3_600_000
+		) {
+			return `idle for ${resets.idleHours} hours`;
+		}
+		if (
+			tokensAfterCompaction(route.view) >
+			resets.contextFraction * resets.contextWindow(route.profile)
+		) {
+			return "the last one was nearly full";
+		}
+		return undefined;
 	};
 
 	const liveOf = async (id: ConversationId) =>
@@ -263,7 +361,7 @@ export function startChat(options: ChatOptions): Chat {
 
 	const onMessage = async (route: Route, text: string) => {
 		if (text === "/new") {
-			await route.bind(await create(route.id, route.profile));
+			await create(route, options.profileFor?.(route.id) ?? route.profile);
 			await adapter.send(route.id, "Started a new conversation.");
 			return;
 		}
@@ -279,14 +377,11 @@ export function startChat(options: ChatOptions): Chat {
 				return;
 			}
 			const isBusy = await busy(route);
-			await route.conversation.submit(
-				{
-					type: "input",
-					content,
-					...(isBusy ? { whenBusy: "steer" as const } : {}),
-				},
-				CONTEXT,
-			);
+			await submit(route, {
+				type: "input",
+				content,
+				...(isBusy ? { whenBusy: "steer" as const } : {}),
+			});
 			if (!isBusy)
 				await adapter.send(
 					route.id,
@@ -299,7 +394,17 @@ export function startChat(options: ChatOptions): Chat {
 			return;
 		}
 		const isBusy = await busy(route);
-		await route.conversation.submit({ type: "input", content: text }, CONTEXT);
+		const stale = isBusy ? undefined : staleBecause(route);
+		if (stale !== undefined) {
+			await adapter.send(route.id, `Started a new conversation (${stale}).`);
+			await create(
+				route,
+				options.profileFor?.(route.id) ?? route.profile,
+				text,
+			);
+			return;
+		}
+		await submit(route, { type: "input", content: text });
 		if (isBusy)
 			await adapter.send(
 				route.id,
@@ -308,8 +413,16 @@ export function startChat(options: ChatOptions): Chat {
 	};
 
 	const onEvent = async (event: ChatEvent) => {
-		const route = routes.get(event.route);
-		if (route === undefined) return;
+		let route = routes.get(event.route);
+		if (route === undefined) {
+			const profile = options.profileFor?.(event.route);
+			if (profile === undefined || event.kind !== "message") return;
+			// A first message that is not a command goes in the route's first commit.
+			const first = event.text.startsWith("/") ? undefined : event.text;
+			const opened = await open(event.route, profile, first);
+			if (opened.admitted) return;
+			route = opened.route;
+		}
 		if (event.kind === "message") {
 			await onMessage(route, event.text);
 			return;
@@ -337,7 +450,44 @@ export function startChat(options: ChatOptions): Chat {
 				`The approval request is no longer open (${result}).`,
 			);
 	};
-	const started = adapter.start(async (event) => {
+	/** Binds `id` to its stored conversation, or creates one, admitting `first`. */
+	const open = async (
+		id: string,
+		profile: string,
+		first?: string,
+	): Promise<{ route: Route; admitted: boolean }> => {
+		const stored = (await harness.snapshot(RoutesDoc, CONTEXT))?.routes[id];
+		const existing =
+			stored === undefined
+				? undefined
+				: await harness.conversation(
+						stored.conversation as ConversationId,
+						CONTEXT,
+					);
+		// Conversations made before tern.binding existed (#42) get one now.
+		if (
+			existing !== undefined &&
+			stored !== undefined &&
+			!(await harness.snapshot(Binding, existing.id, CONTEXT))?.profile
+		) {
+			await harness.commit(async (tx) => {
+				(await tx.doc(Binding, existing.id)).profile = stored.profile;
+			}, CONTEXT);
+		}
+		const route = new Route(id, stored?.profile ?? profile, options);
+		route.lastAt = stored?.lastAt;
+		routes.set(id, route);
+		if (existing !== undefined) {
+			await route.bind(existing);
+			return { route, admitted: false };
+		}
+		await create(route, profile, first);
+		return { route, admitted: first !== undefined };
+	};
+
+	// One event at a time per route, so a route opens and resets once.
+	const pending = new Map<string, Promise<void>>();
+	const handle = async (event: ChatEvent) => {
 		try {
 			await onEvent(event);
 		} catch (error) {
@@ -349,34 +499,21 @@ export function startChat(options: ChatOptions): Chat {
 				.send(event.route, "Something went wrong; see the log.")
 				.catch(() => {});
 		}
+	};
+	const started = adapter.start(async (event) => {
+		const next = (pending.get(event.route) ?? Promise.resolve()).then(() =>
+			handle(event),
+		);
+		pending.set(event.route, next);
+		await next;
+		if (pending.get(event.route) === next) pending.delete(event.route);
 	});
 
 	return {
+		started,
 		async open(route, profile) {
 			await started;
-			const stored = (await harness.snapshot(RoutesDoc, CONTEXT))?.routes[
-				route
-			];
-			const existing =
-				stored === undefined
-					? undefined
-					: await harness.conversation(
-							stored.conversation as ConversationId,
-							CONTEXT,
-						);
-			// Conversations made before tern.binding existed (#42) get one now.
-			if (
-				existing !== undefined &&
-				stored !== undefined &&
-				!(await harness.snapshot(Binding, existing.id, CONTEXT))?.profile
-			) {
-				await harness.commit(async (tx) => {
-					(await tx.doc(Binding, existing.id)).profile = stored.profile;
-				}, CONTEXT);
-			}
-			const state = new Route(route, stored?.profile ?? profile, options);
-			routes.set(route, state);
-			await state.bind(existing ?? (await create(route, profile)));
+			await open(route, profile);
 		},
 		async close() {
 			await adapter.stop();

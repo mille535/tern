@@ -12,7 +12,7 @@ const OPENROUTER = j(
 	"-or-v1-",
 	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 );
-const ANTHROPIC = j("sk", "-ant-api03-", "Zx9_Yw8-Vu7Ts6Rq5Po4Nm3Lk2");
+const ANTHROPIC = j("sk", "-ant-api03-", "abc123".repeat(4));
 const GOOGLE = j("AI", "za", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q");
 const XAI = j("xa", "i-", "AbCdEf0123456789GhIjKl");
 const DISCORD = j(
